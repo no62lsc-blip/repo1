@@ -14,8 +14,18 @@ android {
         applicationId = "kr.opsalert"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    signingConfigs {
+        // 개인용 직접 설치 앱. 빌드 환경이 바뀌어도 같은 키로 서명해야 업데이트 설치(데이터 유지)가 된다.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
