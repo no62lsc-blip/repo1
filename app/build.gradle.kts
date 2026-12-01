@@ -35,6 +35,13 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric이 실행 중에 받는 android-all 런타임도 Google 미러에서 받는다
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                "https://maven-central.storage-download.googleapis.com/maven2/",
+            )
+        }
     }
 }
 

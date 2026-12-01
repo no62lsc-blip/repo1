@@ -52,21 +52,28 @@ class ClassificationService @Inject constructor(
         val result = TemplateMatcher(refs, settings.currentSimilarityThreshold()).match(sender, body)
 
         if (result.kind != MatchKind.NONE) {
-            val t = byId.getValue(result.template!!.id)
-            templateDao.hit(t.id, at)
+            var t = byId.getValue(result.template!!.id)
+            val generalized = result.generalization
+            if (result.kind == MatchKind.SIMILAR &&
+                t.categoryId == CategoryEntity.UNCLASSIFIED_ID &&
+                generalized != null &&
+                TemplateMiner.literalRatio(Masker.tokens(generalized)) >= TemplateMiner.DEFAULT_MIN_LITERAL_RATIO &&
+                tryGeneralize(t.id, generalized, at)
+            ) {
+                // 아직 태깅하지 않은 미분류 템플릿은 유사 일치 시 바로 넓혀 미분류함을 깔끔하게 유지
+                t = t.copy(pattern = generalized)
+            } else {
+                templateDao.hit(t.id, at)
+            }
             return@withLock decide(t, body, result.kind, result.generalization)
         }
 
         // 아직 태깅하지 않은 미분류 템플릿 중 비슷한 것이 있으면 흡수 (카테고리가 정해진 템플릿은 건드리지 않음)
         val unclassified = refs.filter { byId.getValue(it.id).categoryId == CategoryEntity.UNCLASSIFIED_ID }
         TemplateMiner.absorbIntoUnclassified(unclassified, result.maskedTokens)?.let { (ref, pattern) ->
-            val ok = try {
-                templateDao.generalizeAndHit(ref.id, pattern, at)
-                true
-            } catch (e: SQLiteConstraintException) {
-                false
+            if (tryGeneralize(ref.id, pattern, at)) {
+                return@withLock decide(byId.getValue(ref.id).copy(pattern = pattern), body, MatchKind.NONE, null)
             }
-            if (ok) return@withLock decide(byId.getValue(ref.id).copy(pattern = pattern), body, MatchKind.NONE, null)
         }
 
         val pattern = Masker.join(result.maskedTokens)
@@ -81,6 +88,14 @@ class ClassificationService @Inject constructor(
         val id = templateDao.insert(newTemplate).takeIf { it > 0 }
             ?: templateDao.find(sender, pattern)!!.also { templateDao.hit(it.id, at) }.id
         decide(newTemplate.copy(id = id), body, MatchKind.NONE, null)
+    }
+
+    /** 패턴이 다른 템플릿과 겹치면(UNIQUE 위반) 넓히지 않고 false */
+    private suspend fun tryGeneralize(id: Long, pattern: String, at: Long): Boolean = try {
+        templateDao.generalizeAndHit(id, pattern, at)
+        true
+    } catch (e: SQLiteConstraintException) {
+        false
     }
 
     private suspend fun decide(
