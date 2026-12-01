@@ -18,7 +18,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +57,11 @@ class SettingsViewModel @Inject constructor(
     val senders = settings.senders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
+    val similarity = settings.similarityThreshold
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsRepository.DEFAULT_SIMILARITY)
+
+    fun setSimilarity(v: Float) = viewModelScope.launch { settings.setSimilarityThreshold(v) }
+
     private val _suggestions = MutableStateFlow<List<SmsInboxStats.SenderCount>>(emptyList())
     val suggestions = _suggestions.asStateFlow()
 
@@ -71,8 +78,13 @@ class SettingsViewModel @Inject constructor(
 }
 
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsScreen(
+    onOpenImport: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
     val senders by viewModel.senders.collectAsStateWithLifecycle()
+    val similarity by viewModel.similarity.collectAsStateWithLifecycle()
+    var sliderValue by remember(similarity) { mutableStateOf(similarity) }
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { viewModel.loadSuggestions() }
@@ -113,6 +125,23 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                 },
             )
         }
+
+        HorizontalDivider()
+        Text("분류", style = MaterialTheme.typography.titleLarge)
+        Text("유사 일치 임계치: ${"%.2f".format(sliderValue)}", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = sliderValue,
+            onValueChange = { sliderValue = (it * 20).toInt() / 20f },
+            onValueChangeFinished = { viewModel.setSimilarity(sliderValue) },
+            valueRange = 0.5f..1.0f,
+            steps = 9,
+        )
+        Text(
+            "정확히 같은 템플릿이 없을 때, 고정 단어가 이 비율 이상 같으면 같은 유형으로 봅니다. 낮추면 더 넓게 묶습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onOpenImport, enabled = senders.isNotEmpty()) { Text("기존 문자 다시 가져오기") }
 
         val candidates = suggestions.filter { it.sender !in senders }
         if (candidates.isNotEmpty()) {

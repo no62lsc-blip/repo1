@@ -17,6 +17,8 @@ class MessageRepository @Inject constructor(
     fun countSince(since: Long): Flow<Int> = messageDao.observeCountSince(since)
     fun unclassifiedCount(): Flow<Int> = messageDao.observeCountInCategory(CategoryEntity.UNCLASSIFIED_ID)
 
+    suspend fun exists(dedupKey: String): Boolean = messageDao.exists(dedupKey)
+
     /** @return 저장된 행 id, 중복이면 null */
     suspend fun insert(message: MessageEntity): Long? =
         messageDao.insert(message).takeIf { it > 0 }

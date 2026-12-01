@@ -1,0 +1,103 @@
+package kr.opsalert.classify
+
+import android.database.sqlite.SQLiteConstraintException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kr.opsalert.classifier.ClassifiedBy
+import kr.opsalert.classifier.Level
+import kr.opsalert.classifier.LevelResolver
+import kr.opsalert.classifier.Masker
+import kr.opsalert.classifier.MatchKind
+import kr.opsalert.classifier.TemplateMatcher
+import kr.opsalert.classifier.TemplateMiner
+import kr.opsalert.classifier.TemplateRef
+import kr.opsalert.data.db.CategoryDao
+import kr.opsalert.data.db.CategoryEntity
+import kr.opsalert.data.db.LevelRuleDao
+import kr.opsalert.data.db.TemplateDao
+import kr.opsalert.data.db.TemplateEntity
+import kr.opsalert.data.db.toRef
+import kr.opsalert.data.repo.SettingsRepository
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class Classification(
+    val templateId: Long,
+    val categoryId: Long,
+    val level: Level,
+    val classifiedBy: ClassifiedBy,
+    val matchKind: MatchKind,
+    /** 유사 일치일 때 템플릿 일반화 제안 (3단계 UI에서 사용) */
+    val generalization: String? = null,
+)
+
+/**
+ * 실시간 수신 문자 한 건을 분류한다: 마스킹 -> 템플릿 매칭 -> 등급 결정.
+ * 어떤 템플릿에도 맞지 않으면 미분류 템플릿에 흡수하거나 새 미분류 템플릿을 만든다.
+ */
+@Singleton
+class ClassificationService @Inject constructor(
+    private val templateDao: TemplateDao,
+    private val categoryDao: CategoryDao,
+    private val levelRuleDao: LevelRuleDao,
+    private val settings: SettingsRepository,
+) {
+    // 같은 새 유형이 동시에 두 건 와도 템플릿을 하나만 만들도록 직렬화
+    private val mutex = Mutex()
+
+    suspend fun classify(sender: String, body: String, at: Long): Classification = mutex.withLock {
+        val templates = templateDao.forSender(sender)
+        val byId = templates.associateBy { it.id }
+        val refs = templates.map { TemplateRef(it.id, it.sender, it.pattern) }
+        val result = TemplateMatcher(refs, settings.currentSimilarityThreshold()).match(sender, body)
+
+        if (result.kind != MatchKind.NONE) {
+            val t = byId.getValue(result.template!!.id)
+            templateDao.hit(t.id, at)
+            return@withLock decide(t, body, result.kind, result.generalization)
+        }
+
+        // 아직 태깅하지 않은 미분류 템플릿 중 비슷한 것이 있으면 흡수 (카테고리가 정해진 템플릿은 건드리지 않음)
+        val unclassified = refs.filter { byId.getValue(it.id).categoryId == CategoryEntity.UNCLASSIFIED_ID }
+        TemplateMiner.absorbIntoUnclassified(unclassified, result.maskedTokens)?.let { (ref, pattern) ->
+            val ok = try {
+                templateDao.generalizeAndHit(ref.id, pattern, at)
+                true
+            } catch (e: SQLiteConstraintException) {
+                false
+            }
+            if (ok) return@withLock decide(byId.getValue(ref.id).copy(pattern = pattern), body, MatchKind.NONE, null)
+        }
+
+        val pattern = Masker.join(result.maskedTokens)
+        val newTemplate = TemplateEntity(
+            sender = sender,
+            pattern = pattern,
+            categoryId = CategoryEntity.UNCLASSIFIED_ID,
+            hitCount = 1,
+            firstSeen = at,
+            lastSeen = at,
+        )
+        val id = templateDao.insert(newTemplate).takeIf { it > 0 }
+            ?: templateDao.find(sender, pattern)!!.also { templateDao.hit(it.id, at) }.id
+        decide(newTemplate.copy(id = id), body, MatchKind.NONE, null)
+    }
+
+    private suspend fun decide(
+        template: TemplateEntity,
+        body: String,
+        kind: MatchKind,
+        generalization: String?,
+    ): Classification {
+        val category = categoryDao.get(template.categoryId)
+            ?: categoryDao.get(CategoryEntity.UNCLASSIFIED_ID)!!
+        val rules = levelRuleDao.forCategory(category.id).map { it.toRef() }
+        val decision = LevelResolver.resolve(body, rules, template.levelOverride, category.defaultLevel)
+        val by = when {
+            category.id == CategoryEntity.UNCLASSIFIED_ID -> ClassifiedBy.UNMATCHED
+            decision.rule != null -> ClassifiedBy.LEVEL_RULE
+            else -> ClassifiedBy.TEMPLATE
+        }
+        return Classification(template.id, category.id, decision.level, by, kind, generalization)
+    }
+}

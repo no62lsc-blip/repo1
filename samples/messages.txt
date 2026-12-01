@@ -1,0 +1,29 @@
+15880000	[Web발신]\n[W][10:00:20] DBBETA TS_ORDER_D01 USAGE : 90.0% (FREE:1,024.5MB)
+15880000	[Web발신]\n[W][11:01:21] DBBETA TS_USER_D02 USAGE : 91.1% (FREE:2,124.5MB)
+15880000	[Web발신]\n[W][12:02:22] DBALPHA TS_ORDER_D01 USAGE : 92.2% (FREE:3,224.5MB)
+15880000	[Web발신]\n[W][13:03:23] DBALPHA TS_ORDER_I01 USAGE : 93.3% (FREE:4,324.5MB)
+15880000	[Web발신]\n[W][14:04:24] DBALPHA TS_USER_D02 USAGE : 94.4% (FREE:5,424.5MB)
+15880000	[Web발신]\n[W][15:05:25] DBALPHA TS_ORDER_D01 USAGE : 95.5% (FREE:6,524.5MB)
+15880000	[Web발신]\n[W][00:10:00] app01LongTran : BATCH job100x 30 초
+15880000	[Web발신]\n[W][01:11:00] app02LongTran : BATCH job101x 37 초
+15880000	[Web발신]\n[W][02:12:00] app03LongTran : BATCH job102x 44 초
+15880000	[Web발신]\n[W][03:13:00] app01LongTran : BATCH job103x 51 초
+15880000	[Web발신]\n[W][04:14:00] app02LongTran : BATCH job104x 58 초
+15880000	[Web발신]\n[W][20:30:11] [dbhost01_ Error ] sqlFunc0 ( 3 )
+15880000	[Web발신]\n[W][21:31:11] [dbhost02_ Error ] sqlFunc1 ( 4 )
+15880000	[Web발신]\n[W][22:32:11] [dbhost01_ Error ] sqlFunc2 ( 5 )
+15880000	[Web발신]\n[W][23:33:11] [dbhost02_ Error ] sqlFunc3 ( 6 )
+15880000	[Web발신]\n[W][20:40:12] [dbhost01_ Severe ] sqlFunc0 ( 7 )
+15880000	[Web발신]\n[W][21:41:12] [dbhost02_ Severe ] sqlFunc1 ( 8 )
+15880000	[Web발신]\n[W][22:42:12] [dbhost01_ Severe ] sqlFunc2 ( 9 )
+15880000	[Web발신]\n[W][10:20:33] (collector01) 로그컬렉터 프로세스 Down: agent10
+15880000	[Web발신]\n[W][11:21:33] (collector02) 로그컬렉터 프로세스 Down: agent11
+15880000	[Web발신]\n[W][12:22:33] (collector03) 로그컬렉터 프로세스 Down: agent12
+15880000	[Web발신]\n[W][13:23:33] (collector04) 로그컬렉터 프로세스 Down: agent13
+15880000	[Web발신]\n[W][00:00:00] 큐 알람 queue0x 현재 100 건
+15880000	[Web발신]\n[W][01:00:00] 큐 알람 queue1x 현재 200 건
+15880000	[Web발신]\n[W][02:00:00] 큐 알람 queue2x 현재 300 건
+15880000	[Web발신]\n[W][23:31:05] 192.168.10.20 ping fail 2026-12-01 23:31
+15880000	[Web발신]\n[W][23:32:05] trace 0x7f3a9c id deadbeef01 확인
+15880000	[Web발신]\n[W][23:33:05] DB ERR-dbhost01 ORA-00060: deadlock detected
+15990000	[Web발신]\n[W][23:34:05] 다른 번호에서 온 같은 형식 USAGE : 1%

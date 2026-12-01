@@ -21,14 +21,21 @@ class MmsReader(private val resolver: ContentResolver) {
     data class Batch(val messages: List<IncomingMessage>, val maxScannedId: Long)
 
     /** afterId 보다 큰 받은편지함 MMS를 오래된 순으로 읽는다. */
-    fun readInboxAfter(afterId: Long): Batch {
+    fun readInboxAfter(afterId: Long): Batch =
+        readInbox("${Telephony.Mms._ID} > ?", arrayOf(afterId.toString()), afterId)
+
+    /** sinceMillis 이후에 받은 받은편지함 MMS (가져오기용) */
+    fun readInboxSince(sinceMillis: Long): List<IncomingMessage> =
+        readInbox("${Telephony.Mms.DATE} >= ?", arrayOf((sinceMillis / 1000).toString()), 0L).messages
+
+    private fun readInbox(selection: String, args: Array<String>, floorId: Long): Batch {
         val result = mutableListOf<IncomingMessage>()
-        var maxId = afterId
+        var maxId = floorId
         resolver.query(
             Telephony.Mms.Inbox.CONTENT_URI,
             arrayOf(Telephony.Mms._ID, Telephony.Mms.DATE, Telephony.Mms.DATE_SENT),
-            "${Telephony.Mms._ID} > ?",
-            arrayOf(afterId.toString()),
+            selection,
+            args,
             "${Telephony.Mms._ID} ASC",
         )?.use { c ->
             while (c.moveToNext()) {

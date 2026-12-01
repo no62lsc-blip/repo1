@@ -6,11 +6,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -26,6 +28,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import kr.opsalert.ui.home.HomeScreen
+import kr.opsalert.ui.importer.ImportScreen
 import kr.opsalert.ui.messages.MessagesScreen
 import kr.opsalert.ui.settings.SettingsScreen
 import kr.opsalert.ui.theme.OpsAlertTheme
@@ -35,6 +38,8 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
     Messages("messages", "메시지", Icons.AutoMirrored.Filled.List),
     Settings("settings", "설정", Icons.Default.Settings),
 }
+
+private const val IMPORT_ROUTE = "import"
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -46,7 +51,8 @@ class MainActivity : ComponentActivity() {
             OpsAlertTheme {
                 val nav = rememberNavController()
                 val backStack by nav.currentBackStackEntryAsState()
-                val current = Tab.entries.firstOrNull { it.route == backStack?.destination?.route } ?: Tab.Home
+                val route = backStack?.destination?.route
+                val current = Tab.entries.firstOrNull { it.route == route }
                 val goTo: (Tab) -> Unit = { tab ->
                     nav.navigate(tab.route) {
                         popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -55,7 +61,26 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Scaffold(
-                    topBar = { TopAppBar(title = { Text(if (current == Tab.Home) "관제알람" else current.label) }) },
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    when (current) {
+                                        Tab.Home -> "관제알람"
+                                        null -> if (route == IMPORT_ROUTE) "기존 문자 가져오기" else ""
+                                        else -> current.label
+                                    },
+                                )
+                            },
+                            navigationIcon = {
+                                if (current == null && route != null) {
+                                    IconButton(onClick = { nav.popBackStack() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
+                                    }
+                                }
+                            },
+                        )
+                    },
                     bottomBar = {
                         NavigationBar {
                             Tab.entries.forEach { tab ->
@@ -70,9 +95,20 @@ class MainActivity : ComponentActivity() {
                     },
                 ) { padding ->
                     NavHost(nav, startDestination = Tab.Home.route, modifier = Modifier.padding(padding)) {
-                        composable(Tab.Home.route) { HomeScreen(onOpenSettings = { goTo(Tab.Settings) }) }
+                        composable(Tab.Home.route) {
+                            HomeScreen(
+                                onOpenSettings = { goTo(Tab.Settings) },
+                                onOpenImport = { nav.navigate(IMPORT_ROUTE) },
+                            )
+                        }
                         composable(Tab.Messages.route) { MessagesScreen() }
-                        composable(Tab.Settings.route) { SettingsScreen() }
+                        composable(Tab.Settings.route) { SettingsScreen(onOpenImport = { nav.navigate(IMPORT_ROUTE) }) }
+                        composable(IMPORT_ROUTE) {
+                            ImportScreen(
+                                onOpenSettings = { goTo(Tab.Settings) },
+                                onFinished = { goTo(Tab.Messages) },
+                            )
+                        }
                     }
                 }
             }

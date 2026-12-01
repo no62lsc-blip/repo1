@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -26,6 +27,17 @@ class SettingsRepository @Inject constructor(
         val SENDERS = stringSetPreferencesKey("monitored_senders")
         /** 마지막으로 처리한 MMS _id. -1이면 아직 기준점을 잡지 않음 */
         val LAST_MMS_ID = longPreferencesKey("last_mms_id")
+        val SIMILARITY = floatPreferencesKey("similarity_threshold")
+    }
+
+    /** 유사 일치 임계치 (기본 0.8) */
+    val similarityThreshold: Flow<Float> =
+        context.dataStore.data.map { it[Keys.SIMILARITY] ?: DEFAULT_SIMILARITY }
+
+    suspend fun currentSimilarityThreshold(): Double = similarityThreshold.first().toDouble()
+
+    suspend fun setSimilarityThreshold(value: Float) {
+        context.dataStore.edit { it[Keys.SIMILARITY] = value.coerceIn(0.5f, 1.0f) }
     }
 
     val senders: Flow<Set<String>> = context.dataStore.data.map { it[Keys.SENDERS] ?: emptySet() }
@@ -46,5 +58,9 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setLastMmsId(id: Long) {
         context.dataStore.edit { it[Keys.LAST_MMS_ID] = id }
+    }
+
+    companion object {
+        const val DEFAULT_SIMILARITY = 0.8f
     }
 }

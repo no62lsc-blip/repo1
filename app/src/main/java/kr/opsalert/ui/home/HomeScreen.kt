@@ -38,18 +38,26 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kr.opsalert.data.db.TemplateDao
 import kr.opsalert.data.repo.MessageRepository
 import kr.opsalert.data.repo.SettingsRepository
 import kr.opsalert.ui.Permissions
 import java.util.Calendar
 import javax.inject.Inject
 
-data class HomeState(val today: Int = 0, val total: Int = 0, val unclassified: Int = 0, val senders: Int = 0)
+data class HomeState(
+    val today: Int = 0,
+    val total: Int = 0,
+    val unclassified: Int = 0,
+    val senders: Int = 0,
+    val templates: Int = -1,
+)
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     messages: MessageRepository,
     settings: SettingsRepository,
+    templateDao: TemplateDao,
 ) : ViewModel() {
     private val startOfToday = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -60,14 +68,16 @@ class HomeViewModel @Inject constructor(
         messages.totalCount(),
         messages.unclassifiedCount(),
         settings.senders,
-    ) { today, total, unclassified, senders ->
-        HomeState(today, total, unclassified, senders.size)
+        templateDao.observeCount(),
+    ) { today, total, unclassified, senders, templates ->
+        HomeState(today, total, unclassified, senders.size, templates)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
 }
 
 @Composable
 fun HomeScreen(
     onOpenSettings: () -> Unit,
+    onOpenImport: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -113,6 +123,15 @@ fun HomeScreen(
                 Button(onClick = onOpenSettings) { Text("발신번호 등록") }
             }
         }
+        if (state.senders > 0 && state.templates == 0 && missing.isEmpty()) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("기존 문자로 시작하기", style = MaterialTheme.typography.titleMedium)
+                    Text("문자함의 관제 문자를 템플릿 묶음으로 나눠 한 번에 카테고리를 지정합니다.")
+                    Button(onClick = onOpenImport) { Text("기존 문자 가져오기") }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("오늘 수신", style = MaterialTheme.typography.labelLarge)
@@ -121,7 +140,7 @@ fun HomeScreen(
             }
         }
         Text(
-            "1단계 빌드: 수신·저장만 합니다. 분류(2단계)와 알람(4단계)은 아직 동작하지 않습니다.",
+            "2단계 빌드: 수신한 문자를 분류해 저장합니다. 알람(4단계)은 아직 울리지 않습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
