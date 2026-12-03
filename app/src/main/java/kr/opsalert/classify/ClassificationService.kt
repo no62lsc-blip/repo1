@@ -5,7 +5,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.Level
-import kr.opsalert.classifier.LevelResolver
 import kr.opsalert.classifier.Masker
 import kr.opsalert.classifier.MatchKind
 import kr.opsalert.classifier.TemplateMatcher
@@ -29,6 +28,7 @@ data class Classification(
     val matchKind: MatchKind,
     /** 유사 일치일 때 템플릿 일반화 제안 (3단계 UI에서 사용) */
     val generalization: String? = null,
+    val tagIds: Set<Long> = emptySet(),
 )
 
 /**
@@ -41,6 +41,7 @@ class ClassificationService @Inject constructor(
     private val categoryDao: CategoryDao,
     private val levelRuleDao: LevelRuleDao,
     private val settings: SettingsRepository,
+    private val tagService: TagService,
 ) {
     // 같은 새 유형이 동시에 두 건 와도 템플릿을 하나만 만들도록 직렬화
     private val mutex = Mutex()
@@ -107,12 +108,8 @@ class ClassificationService @Inject constructor(
         val category = categoryDao.get(template.categoryId)
             ?: categoryDao.get(CategoryEntity.UNCLASSIFIED_ID)!!
         val rules = levelRuleDao.forCategory(category.id).map { it.toRef() }
-        val decision = LevelResolver.resolve(body, rules, template.levelOverride, category.defaultLevel)
-        val by = when {
-            category.id == CategoryEntity.UNCLASSIFIED_ID -> ClassifiedBy.UNMATCHED
-            decision.rule != null -> ClassifiedBy.LEVEL_RULE
-            else -> ClassifiedBy.TEMPLATE
-        }
-        return Classification(template.id, category.id, decision.level, by, kind, generalization)
+        val tags = tagService.snapshot().tagsFor(body, template.id)
+        val d = LevelPolicy.decide(body, category, rules, template.levelOverride, tags)
+        return Classification(template.id, category.id, d.level, d.by, kind, generalization, tags.map { it.id }.toSet())
     }
 }

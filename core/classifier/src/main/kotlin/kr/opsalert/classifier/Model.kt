@@ -4,7 +4,7 @@ package kr.opsalert.classifier
 enum class Level { L, M, H }
 
 /** 분류 근거. */
-enum class ClassifiedBy { TEMPLATE, LEVEL_RULE, MANUAL, UNMATCHED }
+enum class ClassifiedBy { TEMPLATE, LEVEL_RULE, MANUAL, UNMATCHED, TAG }
 
 /** LevelRule 매칭 방식. */
 enum class MatchType { KEYWORD, REGEX }

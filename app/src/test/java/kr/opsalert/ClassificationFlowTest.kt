@@ -14,6 +14,7 @@ import kr.opsalert.classify.BulkImporter
 import kr.opsalert.classify.CategoryChoice
 import kr.opsalert.classify.ClassificationService
 import kr.opsalert.classify.PreparedImport
+import kr.opsalert.classify.TagService
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
 import kr.opsalert.data.db.LevelRuleEntity
@@ -39,6 +40,7 @@ class ClassificationFlowTest {
     private lateinit var db: AppDatabase
     private lateinit var settings: SettingsRepository
     private lateinit var service: ClassificationService
+    private lateinit var tagService: TagService
     private lateinit var pipeline: IngestPipeline
     private val sender = "15880000"
 
@@ -52,8 +54,9 @@ class ClassificationFlowTest {
         settings = SettingsRepository(context)
         settings.currentSenders().forEach { settings.removeSender(it) }
         settings.addSender("1588-0000")
-        service = ClassificationService(db.templateDao(), db.categoryDao(), db.levelRuleDao(), settings)
-        pipeline = IngestPipeline(settings, MessageRepository(db.messageDao()), service)
+        tagService = TagService(db)
+        service = ClassificationService(db.templateDao(), db.categoryDao(), db.levelRuleDao(), settings, tagService)
+        pipeline = IngestPipeline(settings, MessageRepository(db.messageDao()), service, tagService)
     }
 
     @After
@@ -155,7 +158,7 @@ class ClassificationFlowTest {
         val down = clusters.indexOfFirst { "Down" in it.pattern }
 
         val prepared = PreparedImport(messages, emptyMap(), clusters, scanned = 5, alreadyStored = 0)
-        val importer = BulkImporter(ApplicationProvider.getApplicationContext(), db, settings)
+        val importer = BulkImporter(ApplicationProvider.getApplicationContext(), db, settings, tagService)
         val result = importer.commit(
             prepared,
             mapOf(

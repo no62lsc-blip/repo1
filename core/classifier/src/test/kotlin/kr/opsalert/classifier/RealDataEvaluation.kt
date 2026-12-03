@@ -13,7 +13,7 @@ class RealDataEvaluation {
 
     data class Sms(val id: Long, val sender: String, val body: String, val date: Long)
 
-    private fun load(): List<Sms> {
+    fun load(): List<Sms> {
         val dir = File(System.getProperty("samples.dir") ?: "samples", "raw")
         val files = dir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
         assumeTrue("samples/raw/*.json 없음", files.isNotEmpty())

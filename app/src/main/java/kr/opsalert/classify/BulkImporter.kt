@@ -5,10 +5,8 @@ import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.DedupKey
 import kr.opsalert.classifier.Level
-import kr.opsalert.classifier.LevelResolver
 import kr.opsalert.classifier.MatchKind
 import kr.opsalert.classifier.SenderNormalizer
 import kr.opsalert.classifier.TemplateMatcher
@@ -64,6 +62,7 @@ class BulkImporter @Inject constructor(
     @ApplicationContext private val context: Context,
     private val db: AppDatabase,
     private val settings: SettingsRepository,
+    private val tagService: TagService,
 ) {
     suspend fun prepare(sinceMillis: Long): PreparedImport = withContext(Dispatchers.IO) {
         val senders = settings.currentSenders()
@@ -152,13 +151,18 @@ class BulkImporter @Inject constructor(
             val categories = categoryDao.all().associateBy { it.id }
             val rules = db.levelRuleDao().all().groupBy { it.categoryId }.mapValues { e -> e.value.map { it.toRef() } }
             val byLevel = HashMap<Level, Int>()
+            val snap = tagService.snapshot()
+            val tagIdsByKey = HashMap<String, Set<Long>>()
             val entities = prepared.messages.mapIndexedNotNull { i, m ->
                 val t = templates[templateOfMessage[i] ?: return@mapIndexedNotNull null] ?: return@mapIndexedNotNull null
                 val category = categories[t.categoryId] ?: categories.getValue(CategoryEntity.UNCLASSIFIED_ID)
-                val d = LevelResolver.resolve(m.body, rules[category.id].orEmpty(), t.levelOverride, category.defaultLevel)
+                val tags = snap.tagsFor(m.body, t.id)
+                val d = LevelPolicy.decide(m.body, category, rules[category.id].orEmpty(), t.levelOverride, tags)
                 byLevel[d.level] = (byLevel[d.level] ?: 0) + 1
+                val key = DedupKey.of(m.sender, m.sentAt, m.body)
+                tagIdsByKey[key] = tags.map { it.id }.toSet()
                 MessageEntity(
-                    dedupKey = DedupKey.of(m.sender, m.sentAt, m.body),
+                    dedupKey = key,
                     providerId = m.providerId,
                     source = kr.opsalert.data.db.MessageSource.IMPORT,
                     sender = m.sender,
@@ -168,15 +172,19 @@ class BulkImporter @Inject constructor(
                     templateId = t.id,
                     categoryId = category.id,
                     level = d.level,
-                    classifiedBy = when {
-                        category.id == CategoryEntity.UNCLASSIFIED_ID -> ClassifiedBy.UNMATCHED
-                        d.rule != null -> ClassifiedBy.LEVEL_RULE
-                        else -> ClassifiedBy.TEMPLATE
-                    },
+                    classifiedBy = d.by,
                 )
             }
             var stored = 0
-            entities.chunked(500).forEach { chunk -> stored += db.messageDao().insertAll(chunk).count { it > 0 } }
+            entities.chunked(500).forEach { chunk ->
+                val ids = db.messageDao().insertAll(chunk)
+                ids.forEachIndexed { j, id ->
+                    if (id > 0) {
+                        stored++
+                        tagService.saveMessageTags(id, tagIdsByKey[chunk[j].dedupKey].orEmpty())
+                    }
+                }
+            }
             ImportResult(stored, templatesCreated, categoriesCreated, byLevel)
         }
     }

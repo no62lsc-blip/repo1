@@ -26,4 +26,5 @@ object DatabaseModule {
     @Provides fun messageDao(db: AppDatabase) = db.messageDao()
     @Provides fun alertDao(db: AppDatabase) = db.alertDao()
     @Provides fun levelConfigDao(db: AppDatabase) = db.levelConfigDao()
+    @Provides fun tagDao(db: AppDatabase) = db.tagDao()
 }

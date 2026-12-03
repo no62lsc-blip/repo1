@@ -1,5 +1,6 @@
 package kr.opsalert.data.db
 
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -13,9 +14,18 @@ import kr.opsalert.classifier.Level
         MessageEntity::class,
         AlertEntity::class,
         LevelConfigEntity::class,
+        TagEntity::class,
+        TagRuleEntity::class,
+        TagRejectEntity::class,
+        TemplateTagEntity::class,
+        MessageTagEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
+    autoMigrations = [
+        // 2: 태그 테이블 추가 (기존 데이터 유지)
+        AutoMigration(from = 1, to = 2),
+    ],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
@@ -24,6 +34,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun alertDao(): AlertDao
     abstract fun levelConfigDao(): LevelConfigDao
+    abstract fun tagDao(): TagDao
 
     companion object {
         const val NAME = "opsalert.db"

@@ -36,6 +36,7 @@ class IngestPipeline @Inject constructor(
     private val settings: SettingsRepository,
     private val messages: MessageRepository,
     private val classifier: ClassificationService,
+    private val tags: kr.opsalert.classify.TagService,
 ) {
     suspend fun ingest(msg: IncomingMessage): IngestResult {
         val sender = SenderNormalizer.normalize(msg.sender)
@@ -61,6 +62,7 @@ class IngestPipeline @Inject constructor(
             classifiedBy = c.classifiedBy,
         )
         val id = messages.insert(entity) ?: return IngestResult.Duplicate
+        tags.saveMessageTags(id, c.tagIds)
         Log.i(TAG, "stored message $id from $sender (${msg.source}) -> ${c.level} ${c.classifiedBy} ${c.matchKind}")
         return IngestResult.Stored(id, c)
     }

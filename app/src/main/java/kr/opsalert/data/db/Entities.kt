@@ -167,3 +167,65 @@ data class LevelConfigEntity(
         }
     }
 }
+
+/** 태그. (종류, 이름)이 같으면 같은 태그. */
+@Entity(
+    tableName = "tag",
+    indices = [Index(value = ["kind", "name"], unique = true)],
+)
+data class TagEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kind: kr.opsalert.classifier.TagKind,
+    val name: String,
+    /** 이 태그가 붙은 문자의 최소 등급. 여러 태그·카테고리 중 가장 높은 등급이 이긴다. null = 영향 없음 */
+    val level: Level? = null,
+    /** 4단계: 억제(무음) 종료 시각. null = 억제 안 함 */
+    val mutedUntil: Long? = null,
+) {
+    val key get() = kr.opsalert.classifier.TagKey(kind, name)
+}
+
+/** 태그가 문자에 자동으로 붙는 규칙 (학습 사전). */
+@Entity(
+    tableName = "tag_rule",
+    indices = [Index(value = ["mode", "value", "tagId"], unique = true), Index(value = ["tagId"])],
+    foreignKeys = [
+        ForeignKey(entity = TagEntity::class, parentColumns = ["id"], childColumns = ["tagId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class TagRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tagId: Long,
+    val mode: kr.opsalert.classifier.TagRuleMode,
+    val value: String,
+)
+
+/** 사용자가 거절한 추천 (TagKey.storageKey). 다시 추천하지 않는다. */
+@Entity(tableName = "tag_reject")
+data class TagRejectEntity(
+    @PrimaryKey val key: String,
+)
+
+/** 템플릿에 직접 붙인 태그 (사용자 태그). 그 템플릿의 모든 문자에 붙는다. */
+@Entity(
+    tableName = "template_tag",
+    primaryKeys = ["templateId", "tagId"],
+    indices = [Index(value = ["tagId"])],
+    foreignKeys = [
+        ForeignKey(entity = TemplateEntity::class, parentColumns = ["id"], childColumns = ["templateId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = TagEntity::class, parentColumns = ["id"], childColumns = ["tagId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class TemplateTagEntity(val templateId: Long, val tagId: Long)
+
+/** 문자에 붙은 태그 (규칙 + 템플릿 태그로 계산한 결과). */
+@Entity(
+    tableName = "message_tag",
+    primaryKeys = ["messageId", "tagId"],
+    indices = [Index(value = ["tagId"])],
+    foreignKeys = [
+        ForeignKey(entity = MessageEntity::class, parentColumns = ["id"], childColumns = ["messageId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = TagEntity::class, parentColumns = ["id"], childColumns = ["tagId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class MessageTagEntity(val messageId: Long, val tagId: Long)
