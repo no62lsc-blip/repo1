@@ -51,6 +51,7 @@ data class HomeState(
     val unclassified: Int = 0,
     val senders: Int = 0,
     val templates: Int = -1,
+    val unclassifiedTypes: Int = 0,
 )
 
 @HiltViewModel
@@ -64,13 +65,12 @@ class HomeViewModel @Inject constructor(
     }.timeInMillis
 
     val state: StateFlow<HomeState> = combine(
-        messages.countSince(startOfToday),
-        messages.totalCount(),
-        messages.unclassifiedCount(),
+        combine(messages.countSince(startOfToday), messages.totalCount(), messages.unclassifiedCount()) { a, b, c -> Triple(a, b, c) },
         settings.senders,
         templateDao.observeCount(),
-    ) { today, total, unclassified, senders, templates ->
-        HomeState(today, total, unclassified, senders.size, templates)
+        templateDao.observeUnclassifiedCount(),
+    ) { (today, total, unclassified), senders, templates, unclassifiedTypes ->
+        HomeState(today, total, unclassified, senders.size, templates, unclassifiedTypes)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
 }
 
@@ -78,6 +78,7 @@ class HomeViewModel @Inject constructor(
 fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenImport: () -> Unit,
+    onOpenUnclassified: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -139,8 +140,17 @@ fun HomeScreen(
                 Text("전체 ${state.total}건 · 미분류 ${state.unclassified}건 · 관제 번호 ${state.senders}개")
             }
         }
+        if (state.unclassifiedTypes > 0) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("미분류 유형 ${state.unclassifiedTypes}개", style = MaterialTheme.typography.titleMedium)
+                    Text("처음 보는 형식의 문자입니다. 카테고리와 태그를 정하면 이후 같은 문자는 자동으로 분류됩니다.")
+                    Button(onClick = onOpenUnclassified) { Text("미분류함 열기") }
+                }
+            }
+        }
         Text(
-            "2단계 빌드: 수신한 문자를 분류해 저장합니다. 알람(4단계)은 아직 울리지 않습니다.",
+            "3단계 빌드: 분류·태깅까지 동작합니다. 알람(4단계)은 아직 울리지 않습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

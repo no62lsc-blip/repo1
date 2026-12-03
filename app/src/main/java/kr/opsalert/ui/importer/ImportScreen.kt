@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,6 +58,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kr.opsalert.classifier.Level
 import kr.opsalert.classify.CategoryChoice
 import kr.opsalert.data.db.CategoryEntity
+import kr.opsalert.ui.common.CategoryDialog
+import kr.opsalert.ui.common.CategoryLabel
+import kr.opsalert.ui.common.LevelSelector
 import kr.opsalert.ui.theme.levelColor
 
 @Composable
@@ -141,6 +145,8 @@ private fun ReviewStep(
     var dialog by remember { mutableStateOf(false) }
     val p = s.prepared
     Scaffold(
+        // 바깥 Scaffold가 이미 시스템 영역을 비워 두므로 안쪽에서는 다시 비우지 않는다
+        contentWindowInsets = WindowInsets(0),
         bottomBar = {
             BottomAppBar {
                 if (s.selected.isEmpty()) {
@@ -257,98 +263,6 @@ private fun ClusterItem(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 4.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun CategoryLabel(name: String, color: Long?, level: Level?) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.size(10.dp).background(color?.let { Color(it) } ?: MaterialTheme.colorScheme.primary, CircleShape))
-        Text(name, style = MaterialTheme.typography.labelMedium)
-        if (level != null) Text(level.name, style = MaterialTheme.typography.labelMedium, color = levelColor(level))
-    }
-}
-
-@Composable
-private fun CategoryDialog(
-    categories: List<CategoryEntity>,
-    onDismiss: () -> Unit,
-    onPick: (CategoryChoice?) -> Unit,
-) {
-    // -1 = 새 카테고리
-    var pickedId by remember { mutableStateOf(categories.firstOrNull { !it.isSystem }?.id ?: -1L) }
-    var newName by remember { mutableStateOf("") }
-    var newLevel by remember { mutableStateOf(Level.M) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("카테고리 지정") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                categories.forEach { c ->
-                    Row(
-                        Modifier.fillMaxWidth().selectable(selected = pickedId == c.id, onClick = { pickedId = c.id }),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = pickedId == c.id, onClick = { pickedId = c.id })
-                        CategoryLabel(if (c.isSystem) "${c.name} (지정 해제)" else c.name, c.color, c.defaultLevel)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().selectable(selected = pickedId == -1L, onClick = { pickedId = -1L }),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = pickedId == -1L, onClick = { pickedId = -1L })
-                    Text("새 카테고리")
-                }
-                if (pickedId == -1L) {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("이름 (예: 테이블스페이스 사용률)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("기본 등급", style = MaterialTheme.typography.labelLarge)
-                    LevelSelector(newLevel) { newLevel = it }
-                    Text(
-                        "L = 알람 없음 · M = 알람 1회 · H = 확인할 때까지 반복",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = pickedId != -1L || newName.isNotBlank(),
-                onClick = {
-                    val choice = when {
-                        pickedId == -1L -> CategoryChoice.New(newName.trim(), newLevel)
-                        pickedId == CategoryEntity.UNCLASSIFIED_ID -> null
-                        else -> CategoryChoice.Existing(pickedId)
-                    }
-                    onPick(choice)
-                },
-            ) { Text("지정") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
-}
-
-@Composable
-fun LevelSelector(level: Level, onChange: (Level) -> Unit) {
-    SingleChoiceSegmentedButtonRow {
-        Level.entries.forEachIndexed { i, l ->
-            SegmentedButton(
-                selected = level == l,
-                onClick = { onChange(l) },
-                shape = SegmentedButtonDefaults.itemShape(index = i, count = Level.entries.size),
-            ) { Text(l.name) }
         }
     }
 }

@@ -80,6 +80,8 @@ class SettingsViewModel @Inject constructor(
 @Composable
 fun SettingsScreen(
     onOpenImport: () -> Unit,
+    onOpenCategories: () -> Unit,
+    onOpenTags: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val senders by viewModel.senders.collectAsStateWithLifecycle()
@@ -142,6 +144,10 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onOpenImport, enabled = senders.isNotEmpty()) { Text("기존 문자 다시 가져오기") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onOpenCategories) { Text("카테고리 관리") }
+            OutlinedButton(onClick = onOpenTags) { Text("태그 관리") }
+        }
 
         val candidates = suggestions.filter { it.sender !in senders }
         if (candidates.isNotEmpty()) {
