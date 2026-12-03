@@ -6,13 +6,16 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kr.opsalert.classifier.ClassifiedBy
+import kr.opsalert.classifier.ConditionSpec
 import kr.opsalert.classifier.Level
+import kr.opsalert.classifier.Tier
 import kr.opsalert.classifier.TagKind
 import kr.opsalert.classify.CategoryChoice
 import kr.opsalert.classify.ClassificationService
 import kr.opsalert.classify.TagService
 import kr.opsalert.classify.TaggingRequest
 import kr.opsalert.classify.TaggingService
+import kr.opsalert.classify.VarCondition
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
 import kr.opsalert.data.db.MessageSource
@@ -38,6 +41,7 @@ class TaggingFlowTest {
     private lateinit var pipeline: IngestPipeline
     private lateinit var tagging: TaggingService
     private val sender = "15880000"
+    private lateinit var graph: TestGraph
 
     @Before
     fun setUp() = runBlocking {
@@ -47,10 +51,9 @@ class TaggingFlowTest {
         val settings = SettingsRepository(context)
         settings.currentSenders().forEach { settings.removeSender(it) }
         settings.addSender(sender)
-        val tags = TagService(db)
-        val service = ClassificationService(db.templateDao(), db.categoryDao(), db.levelRuleDao(), settings, tags)
-        pipeline = IngestPipeline(settings, MessageRepository(db.messageDao()), service, tags)
-        tagging = TaggingService(db, tags)
+        graph = TestGraph(db, settings)
+        pipeline = graph.pipeline
+        tagging = graph.tagging
     }
 
     @After
@@ -70,7 +73,10 @@ class TaggingFlowTest {
 
         val draft = tagging.load(a.classification.templateId)!!
         val keys = draft.suggestions.map { it.key.display }
-        assertTrue(keys.toString(), keys.containsAll(listOf("서버:rnexia01", "서버군:rnexia*", "현상:큐적체")))
+        assertTrue(keys.toString(), keys.containsAll(listOf("서버:rnexia01", "서버군:rnexia*")))
+        // 현상은 카테고리 추천, 숫자는 이름 붙은 변수
+        assertEquals("큐적체", draft.categoryHints.first().name)
+        assertTrue(draft.varDefs.map { it.name }.toString(), "큐길이" in draft.varDefs.map { it.name })
 
         // 다른 자리를 변수로 바꾸면 다른 미분류 문자 1건도 맞는다
         val edited = draft.template.pattern.replace("DUIP1", "<*>").replace("(FS Usage", "<*> <*>")
@@ -94,15 +100,19 @@ class TaggingFlowTest {
         val rows = db.messageDao().observeRecent().first()
         assertEquals(3, rows.size)
         assertTrue(rows.all { it.categoryName == "IRS 큐" && it.level == Level.M && it.classifiedBy == ClassifiedBy.TEMPLATE })
-        assertTrue(rows.all { r -> listOf("HOST|rnexia01", "SYMPTOM|큐적체", "CUSTOM|결제").all { it in r.tags.orEmpty() } })
+        assertTrue(rows.all { r -> listOf("HOST|rnexia01", "CUSTOM|결제").all { it in r.tags.orEmpty() } })
+        // "큐" 카테고리를 만들면 큐 급증 조건이 함께 생긴다
+        assertTrue(db.conditionDao().all().any { it.condition.name == "큐 급증" && it.condition.categoryId == rows.first().categoryId })
+        // 큐 이름(DUIP1/DEID2)이 대상 구분
+        assertEquals(setOf("DUIP1", "DEID2"), rows.map { it.targetKey }.toSet())
 
-        // 서버군 태그에 H 등급을 주면, 같은 서버군의 다른 서버에서 온 새 문자는 H (가장 높은 등급이 이긴다)
+        // ③ 자동 태그(서버군) 조건: 같은 서버군의 다른 서버에서 온 새 문자는 H
         val group = db.tagDao().find(TagKind.HOST_GROUP, "rnexia*")!!
-        tagging.setTagLevel(group.id, Level.H)
+        graph.monitor.save(ConditionSpec(0, "rnexia 전부 H", tier = Tier.CATEGORY, tagIds = setOf(group.id), level = Level.H))
         val live = ingest("[W][11:00:00] [rnexia07] IRS QDepth DUIP3 : 9000 (FS Usage 5 %)")
         assertEquals(result.templateId, live.classification.templateId)
         assertEquals(Level.H, live.classification.level)
-        assertEquals(ClassifiedBy.TAG, live.classification.classifiedBy)
+        assertEquals(ClassifiedBy.CONDITION, live.classification.classifiedBy)
         val liveTags = db.tagDao().tagsForMessage(db.messageDao().observeRecent().first().first().id).map { it.key.display }
         assertTrue(liveTags.toString(), "서버군:rnexia*" in liveTags && "서버:rnexia01" !in liveTags)
 
@@ -141,5 +151,61 @@ class TaggingFlowTest {
         assertTrue(db.tagDao().tagsForMessage(db.messageDao().observeRecent().first().single().id).isEmpty())
         val again = tagging.load(m.classification.templateId)!!.suggestions.map { it.key.display }
         assertTrue(again.toString(), "서버:nlogi01" in again)
+    }
+
+    @Test
+    fun queueDoublingWithinFifteenMinutesIsHAndRepeatsAreGrouped() = runBlocking {
+        val first = ingest("[W][10:00:00] [rnexia01] IRS QDepth DUIP1 : 1000 (FS Usage 3 %)")
+        tagging.moveTemplates(listOf(first.classification.templateId), CategoryChoice.New("큐적체", Level.L), movePast = true)
+        assertEquals(Level.L, db.messageDao().get(first.messageId)!!.level)
+
+        val min = 60_000L
+        clock += 5 * min
+        val small = ingest("[W][10:05:00] [rnexia01] IRS QDepth DUIP1 : 1500 (FS Usage 3 %)")
+        assertEquals(Level.L, small.judgement.level)
+        clock += 5 * min
+        val doubled = ingest("[W][10:10:00] [rnexia01] IRS QDepth DUIP1 : 3200 (FS Usage 3 %)")
+        assertEquals(Level.H, doubled.judgement.level)
+        assertEquals(kr.opsalert.classifier.AlertState.NOTIFIED, doubled.judgement.state)
+        assertTrue(doubled.judgement.note, doubled.judgement.note.contains("큐 급증"))
+        // 다른 큐는 따로 센다: DEID2 의 첫 값은 비교 대상이 없어 L
+        val other = ingest("[W][10:10:30] [rnexia01] IRS QDepth DEID2 : 9999 (FS Usage 3 %)")
+        assertEquals(Level.L, other.judgement.level)
+        // 같은 큐가 계속 늘면(2배) 다시 H 판정이지만 값이 1.5배 안 되면 묶음
+        clock += 5 * min
+        val again = ingest("[W][10:15:00] [rnexia01] IRS QDepth DUIP1 : 4000 (FS Usage 3 %)")
+        assertEquals(again.judgement.note, Level.L, again.judgement.level)
+    }
+
+    @Test
+    fun variableConditionFromTaggingScreenAndUserTagSuppression() = runBlocking {
+        val a = ingest("[W][10:00:00] DOSPR SPRM_DAT_TBS USAGE : 91.0% (FREE:1,000.5MB)")
+        val draft = tagging.load(a.classification.templateId)!!
+        assertEquals(listOf("사용률", "여유공간"), draft.varDefs.map { it.name })
+        tagging.save(
+            TaggingRequest(
+                templateId = draft.template.id, pattern = draft.template.pattern,
+                category = CategoryChoice.New("테이블스페이스", Level.L), levelOverride = null,
+                accepted = emptyList(), rejected = emptyList(), customTags = listOf("작업"), moveMatching = false,
+                varConditions = mapOf("사용률" to VarCondition(kr.opsalert.classifier.ValueOp.GE, 98.0, level = Level.M)),
+            ),
+        )
+        val cat = db.categoryDao().findByName("테이블스페이스")!!
+        assertEquals(1, tagging.load(draft.template.id)!!.varConditions.size)
+        val high = ingest("[W][10:01:00] DOSPR SPRM_DAT_TBS USAGE : 99.0% (FREE:100.5MB)")
+        assertEquals(Level.M, high.judgement.level)
+
+        // ② 사용자 태그 "작업" 억제: M 알림을 막는다 (H는 기본으로 안 막음)
+        val work = db.tagDao().find(TagKind.CUSTOM, "작업")!!
+        graph.monitor.save(ConditionSpec(0, "작업중", kind = kr.opsalert.classifier.CondKind.SUPPRESS, tier = Tier.USER_TAG, tagIds = setOf(work.id)))
+        val muted = ingest("[W][10:02:00] DOSPR SPRM_DAT_TBS USAGE : 99.5% (FREE:50.5MB)")
+        assertEquals(Level.L, muted.judgement.level)
+        assertEquals(kr.opsalert.classifier.AlertState.SUPPRESSED, muted.judgement.state)
+        assertEquals(cat.id, muted.classification.categoryId)
+
+        // 조건 미리보기: 지난 문자로 하루 몇 번
+        val spec = graph.monitor.specs().first { it.name == "사용률 조건" }
+        val p = graph.monitor.preview(spec, now = clock + 1)
+        assertEquals(2, p.fired)
     }
 }

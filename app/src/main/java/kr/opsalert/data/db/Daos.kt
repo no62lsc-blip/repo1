@@ -11,7 +11,6 @@ import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.Level
-import kr.opsalert.classifier.LevelRuleRef
 import kr.opsalert.classifier.TagKind
 import kr.opsalert.classifier.TagRuleRef
 
@@ -114,6 +113,12 @@ interface TemplateDao {
     @Query("DELETE FROM template WHERE id = :id")
     suspend fun delete(id: Long)
 
+    @Query("UPDATE template SET varDefs = :defs WHERE id = :id")
+    suspend fun setVarDefs(id: Long, defs: String?)
+
+    @Query("SELECT * FROM template WHERE categoryId = :categoryId")
+    suspend fun inCategory(categoryId: Long): List<TemplateEntity>
+
     @Query("UPDATE template SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean)
 
@@ -121,26 +126,8 @@ interface TemplateDao {
     suspend fun hit(id: Long, at: Long, n: Int = 1, first: Long = at)
 
     /** 미분류 템플릿 일반화 (흡수). 다른 템플릿과 패턴이 겹치면 UNIQUE 제약으로 실패한다. */
-    @Query("UPDATE template SET pattern = :pattern, hitCount = hitCount + 1, lastSeen = MAX(lastSeen, :at) WHERE id = :id")
+    @Query("UPDATE template SET pattern = :pattern, varDefs = NULL, hitCount = hitCount + 1, lastSeen = MAX(lastSeen, :at) WHERE id = :id")
     suspend fun generalizeAndHit(id: Long, pattern: String, at: Long)
-}
-
-@Dao
-interface LevelRuleDao {
-    @Query("SELECT * FROM level_rule WHERE categoryId = :categoryId ORDER BY priority")
-    suspend fun forCategory(categoryId: Long): List<LevelRuleEntity>
-
-    @Query("SELECT * FROM level_rule WHERE categoryId = :categoryId ORDER BY priority, id")
-    fun observeForCategory(categoryId: Long): Flow<List<LevelRuleEntity>>
-
-    @Query("SELECT * FROM level_rule ORDER BY categoryId, priority")
-    suspend fun all(): List<LevelRuleEntity>
-
-    @Insert
-    suspend fun insert(rule: LevelRuleEntity): Long
-
-    @Query("DELETE FROM level_rule WHERE id = :id")
-    suspend fun delete(id: Long)
 }
 
 /** 메시지 목록 화면용 행 */
@@ -158,7 +145,23 @@ data class MessageRow(
     val categoryColor: Long,
     /** "종류|이름" 을 줄바꿈으로 이은 것 */
     val tags: String?,
+    val alertState: kr.opsalert.classifier.AlertState,
+    val decisionNote: String?,
+    val vars: String?,
+    val targetKey: String?,
 )
+
+data class MessageFactsRow(
+    val id: Long,
+    val receivedAt: Long,
+    val categoryId: Long,
+    val templateId: Long?,
+    val vars: String?,
+    val targetKey: String?,
+    val body: String,
+)
+
+data class MessageVarsRow(val categoryId: Long, val vars: String?, val targetKey: String?)
 
 /** 태그 다시 계산용 최소 정보 */
 data class MessageBody(val id: Long, val body: String, val templateId: Long?)
@@ -182,6 +185,7 @@ interface MessageDao {
     @Query(
         """
         SELECT m.id, m.sender, m.body, m.receivedAt, m.source, m.level, m.classifiedBy, m.templateId, m.categoryId,
+               m.alertState, m.decisionNote, m.vars, m.targetKey,
                c.name AS categoryName, c.color AS categoryColor,
                (SELECT group_concat(t.kind || '|' || t.name, char(10))
                   FROM message_tag mt JOIN tag t ON t.id = mt.tagId WHERE mt.messageId = m.id) AS tags
@@ -196,6 +200,7 @@ interface MessageDao {
     @Query(
         """
         SELECT m.id, m.sender, m.body, m.receivedAt, m.source, m.level, m.classifiedBy, m.templateId, m.categoryId,
+               m.alertState, m.decisionNote, m.vars, m.targetKey,
                c.name AS categoryName, c.color AS categoryColor,
                (SELECT group_concat(t.kind || '|' || t.name, char(10))
                   FROM message_tag mt JOIN tag t ON t.id = mt.tagId WHERE mt.messageId = m.id) AS tags
@@ -222,6 +227,36 @@ interface MessageDao {
 
     @Query("UPDATE message SET templateId = :templateId, categoryId = :categoryId, level = :level, classifiedBy = :by WHERE id = :id")
     suspend fun reclassify(id: Long, templateId: Long?, categoryId: Long, level: Level, by: ClassifiedBy)
+
+    @Query("UPDATE message SET vars = :vars, targetKey = :targetKey WHERE id = :id")
+    suspend fun setVars(id: Long, vars: String?, targetKey: String?)
+
+    @Query(
+        """UPDATE message SET level = :level, classifiedBy = :by, alertState = :state, decisionNote = :note,
+           incidentKey = :incidentKey WHERE id = :id""",
+    )
+    suspend fun setDecision(
+        id: Long,
+        level: Level,
+        by: ClassifiedBy,
+        state: kr.opsalert.classifier.AlertState,
+        note: String?,
+        incidentKey: String?,
+    )
+
+    /** 판정용: since 이후 문자 (태그는 따로) */
+    @Query("SELECT id, receivedAt, categoryId, templateId, vars, targetKey, body FROM message WHERE receivedAt >= :since ORDER BY receivedAt, id")
+    suspend fun factsSince(since: Long): List<MessageFactsRow>
+
+    @Query("SELECT messageId, tagId FROM message_tag WHERE messageId IN (SELECT id FROM message WHERE receivedAt >= :since)")
+    suspend fun tagLinksSince(since: Long): List<MessageTagEntity>
+
+    /** 평소값 계산용: since 이후 변수 값이 있는 문자 */
+    @Query("SELECT categoryId, vars, targetKey FROM message WHERE receivedAt >= :since AND vars IS NOT NULL AND categoryId != 1")
+    suspend fun varsSince(since: Long): List<MessageVarsRow>
+
+    @Query("SELECT COUNT(*) FROM message WHERE alertState = 'NOTIFIED' AND receivedAt >= :since")
+    fun observeNotifiedSince(since: Long): Flow<Int>
 
     /** 카테고리를 지울 때 남은 문자를 미분류로 */
     @Query("UPDATE message SET categoryId = 1, classifiedBy = 'UNMATCHED' WHERE categoryId = :categoryId")
@@ -335,6 +370,86 @@ interface TagDao {
     fun observeUsed(): Flow<List<TagSummary>>
 }
 
+data class ConditionWithValues(
+    @Embedded val condition: ConditionEntity,
+    @androidx.room.Relation(parentColumn = "id", entityColumn = "conditionId")
+    val values: List<ConditionValueEntity>,
+)
+
+@Dao
+interface ConditionDao {
+    @androidx.room.Transaction
+    @Query("SELECT * FROM condition ORDER BY tier, kind, name")
+    fun observeAll(): Flow<List<ConditionWithValues>>
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM condition ORDER BY tier, kind, name")
+    suspend fun all(): List<ConditionWithValues>
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM condition WHERE id = :id")
+    suspend fun get(id: Long): ConditionWithValues?
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM condition WHERE categoryId = :categoryId ORDER BY kind, name")
+    fun observeForCategory(categoryId: Long): Flow<List<ConditionWithValues>>
+
+    @Insert
+    suspend fun insert(c: ConditionEntity): Long
+
+    @Update
+    suspend fun update(c: ConditionEntity)
+
+    @Query("DELETE FROM condition WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("UPDATE condition SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Query("DELETE FROM condition_value WHERE conditionId = :id")
+    suspend fun clearValues(id: Long)
+
+    @Insert
+    suspend fun insertValues(values: List<ConditionValueEntity>)
+
+    @Query("SELECT COUNT(*) FROM condition WHERE categoryId = :categoryId AND name = :name")
+    suspend fun countNamed(categoryId: Long, name: String): Int
+
+    @androidx.room.Transaction
+    @Query("SELECT * FROM condition WHERE categoryId = :categoryId AND name = :name LIMIT 1")
+    suspend fun findNamed(categoryId: Long, name: String): ConditionWithValues?
+}
+
+@Dao
+interface BaselineDao {
+    @Query("SELECT * FROM baseline")
+    suspend fun all(): List<BaselineEntity>
+
+    @Query("SELECT * FROM baseline WHERE categoryId = :categoryId ORDER BY varName, targetKey")
+    fun observeForCategory(categoryId: Long): Flow<List<BaselineEntity>>
+
+    @Query("SELECT * FROM baseline WHERE categoryId = :categoryId AND varName = :varName AND targetKey = :targetKey")
+    suspend fun get(categoryId: Long, varName: String, targetKey: String): BaselineEntity?
+
+    @Upsert
+    suspend fun upsert(rows: List<BaselineEntity>)
+
+    @Query("DELETE FROM baseline WHERE categoryId = :categoryId AND varName = :varName AND targetKey = :targetKey")
+    suspend fun delete(categoryId: Long, varName: String, targetKey: String)
+}
+
+@Dao
+interface IncidentDao {
+    @Query("SELECT * FROM incident WHERE `key` = :key")
+    suspend fun get(key: String): IncidentEntity?
+
+    @Upsert
+    suspend fun upsert(i: IncidentEntity)
+
+    @Query("DELETE FROM incident WHERE lastAt < :before")
+    suspend fun prune(before: Long)
+}
+
 @Dao
 interface AlertDao {
     @Insert
@@ -353,5 +468,4 @@ interface LevelConfigDao {
     suspend fun upsert(config: LevelConfigEntity)
 }
 
-fun LevelRuleEntity.toRef() = LevelRuleRef(id, matchType, expression, level, priority)
 fun TagRuleEntity.toRef() = TagRuleRef(tagId, mode, value)

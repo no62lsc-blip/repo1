@@ -20,6 +20,7 @@ class OpsAlertApp : Application() {
     override fun onCreate() {
         super.onCreate()
         MmsWatchJob.schedule(this)
+        kr.opsalert.classify.BaselineJob.schedule(this)
         // 앱이 꺼져 있던 사이 놓친 MMS가 있으면 따라잡는다.
         appScope.launch { runCatching { mmsSync.run() } }
     }

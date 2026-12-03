@@ -12,10 +12,8 @@ import kr.opsalert.classifier.TemplateMiner
 import kr.opsalert.classifier.TemplateRef
 import kr.opsalert.data.db.CategoryDao
 import kr.opsalert.data.db.CategoryEntity
-import kr.opsalert.data.db.LevelRuleDao
 import kr.opsalert.data.db.TemplateDao
 import kr.opsalert.data.db.TemplateEntity
-import kr.opsalert.data.db.toRef
 import kr.opsalert.data.repo.SettingsRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,6 +27,9 @@ data class Classification(
     /** 유사 일치일 때 템플릿 일반화 제안 (3단계 UI에서 사용) */
     val generalization: String? = null,
     val tagIds: Set<Long> = emptySet(),
+    val vars: String? = null,
+    val targetKey: String? = null,
+    val categoryName: String = "",
 )
 
 /**
@@ -39,9 +40,9 @@ data class Classification(
 class ClassificationService @Inject constructor(
     private val templateDao: TemplateDao,
     private val categoryDao: CategoryDao,
-    private val levelRuleDao: LevelRuleDao,
     private val settings: SettingsRepository,
     private val tagService: TagService,
+    private val variables: VariableService,
 ) {
     // 같은 새 유형이 동시에 두 건 와도 템플릿을 하나만 만들도록 직렬화
     private val mutex = Mutex()
@@ -107,9 +108,13 @@ class ClassificationService @Inject constructor(
     ): Classification {
         val category = categoryDao.get(template.categoryId)
             ?: categoryDao.get(CategoryEntity.UNCLASSIFIED_ID)!!
-        val rules = levelRuleDao.forCategory(category.id).map { it.toRef() }
         val tags = tagService.snapshot().tagsFor(body, template.id)
-        val d = LevelPolicy.decide(body, category, rules, template.levelOverride, tags)
-        return Classification(template.id, category.id, d.level, d.by, kind, generalization, tags.map { it.id }.toSet())
+        val d = LevelPolicy.base(category, template.levelOverride)
+        val defs = variables.defsFor(template, category.name, body)
+        val (vars, key) = variables.values(template, defs, body)
+        return Classification(
+            template.id, category.id, d.level, d.by, kind, generalization, tags.map { it.id }.toSet(),
+            vars, key, category.name,
+        )
     }
 }

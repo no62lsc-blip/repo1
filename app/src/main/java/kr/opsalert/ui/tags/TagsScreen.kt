@@ -38,14 +38,11 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kr.opsalert.classifier.Level
 import kr.opsalert.classifier.TagRuleMode
 import kr.opsalert.classify.TaggingService
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.TagSummary
-import kr.opsalert.ui.common.OptionalLevelSelector
 import kr.opsalert.ui.common.tagKindColor
-import kr.opsalert.ui.theme.levelColor
 import javax.inject.Inject
 
 @HiltViewModel
@@ -58,7 +55,6 @@ class TagsViewModel @Inject constructor(
 
     fun rulesFor(tagId: Long) = db.tagDao().observeRulesFor(tagId)
 
-    fun setLevel(tagId: Long, level: Level?) = viewModelScope.launch { tagging.setTagLevel(tagId, level) }
     fun delete(tagId: Long) = viewModelScope.launch { tagging.deleteTag(tagId) }
     fun deleteRule(ruleId: Long) = viewModelScope.launch { tagging.deleteTagRule(ruleId) }
     fun clearRejects() = viewModelScope.launch { tagging.clearRejects() }
@@ -76,7 +72,7 @@ fun TagsScreen(viewModel: TagsViewModel = hiltViewModel()) {
         item {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "태그는 태깅 화면에서 추천을 수락하면 생깁니다. 태그에 등급을 주면 그 태그가 붙은 문자는 적어도 그 등급으로 울립니다 (여러 등급 중 가장 높은 것이 이김). 이후 받는 문자부터 적용됩니다.",
+                    "태그는 이름표입니다. 서버·서버군·DB·대상은 자동으로 붙고, 작업·야간 같은 사용자 태그는 직접 붙입니다. 등급과 억제는 태그가 아니라 '관제 조건'에서 정합니다 (② 사용자 태그 / ③ 카테고리+자동태그 범위).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -96,9 +92,6 @@ fun TagsScreen(viewModel: TagsViewModel = hiltViewModel()) {
                 modifier = Modifier.fillMaxWidth().clickable { editing = t },
                 headlineContent = { Text(t.tag.key.display, color = tagKindColor(t.tag.kind)) },
                 supportingContent = { Text("문자 ${t.messageCount}건 · 규칙 ${t.ruleCount}개") },
-                trailingContent = {
-                    t.tag.level?.let { Text(it.name, color = levelColor(it), style = MaterialTheme.typography.titleMedium) }
-                },
             )
             HorizontalDivider()
         }
@@ -107,14 +100,11 @@ fun TagsScreen(viewModel: TagsViewModel = hiltViewModel()) {
     editing?.let { t ->
         val rulesFlow = remember(t.tag.id) { viewModel.rulesFor(t.tag.id) }
         val rules by rulesFlow.collectAsStateWithLifecycle(emptyList())
-        var level by remember(t.tag.id) { mutableStateOf(t.tag.level) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text(t.tag.key.display) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("최소 등급", style = MaterialTheme.typography.labelLarge)
-                    OptionalLevelSelector(level, "없음") { level = it }
                     Text("붙는 규칙", style = MaterialTheme.typography.labelLarge)
                     if (rules.isEmpty()) Text("규칙 없음 (유형에 직접 붙인 태그)", style = MaterialTheme.typography.bodySmall)
                     rules.forEach { r ->
@@ -137,10 +127,7 @@ fun TagsScreen(viewModel: TagsViewModel = hiltViewModel()) {
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { viewModel.setLevel(t.tag.id, level); editing = null }) { Text("저장") }
-            },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("닫기") } },
+            confirmButton = { TextButton(onClick = { editing = null }) { Text("닫기") } },
         )
     }
 

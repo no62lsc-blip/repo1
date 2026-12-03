@@ -10,7 +10,6 @@ import kr.opsalert.classifier.Level
     entities = [
         CategoryEntity::class,
         TemplateEntity::class,
-        LevelRuleEntity::class,
         MessageEntity::class,
         AlertEntity::class,
         LevelConfigEntity::class,
@@ -19,22 +18,29 @@ import kr.opsalert.classifier.Level
         TagRejectEntity::class,
         TemplateTagEntity::class,
         MessageTagEntity::class,
+        ConditionEntity::class,
+        ConditionValueEntity::class,
+        BaselineEntity::class,
+        IncidentEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
     autoMigrations = [
         // 2: 태그 테이블 추가 (기존 데이터 유지)
         AutoMigration(from = 1, to = 2),
+        // 3: 사용자 지정 조건 (Migrations.MIGRATION_2_3, 수동)
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
     abstract fun templateDao(): TemplateDao
-    abstract fun levelRuleDao(): LevelRuleDao
     abstract fun messageDao(): MessageDao
     abstract fun alertDao(): AlertDao
     abstract fun levelConfigDao(): LevelConfigDao
     abstract fun tagDao(): TagDao
+    abstract fun conditionDao(): ConditionDao
+    abstract fun baselineDao(): BaselineDao
+    abstract fun incidentDao(): IncidentDao
 
     companion object {
         const val NAME = "opsalert.db"
@@ -48,9 +54,10 @@ abstract class AppDatabase : RoomDatabase() {
                         CategoryEntity.UNCLASSIFIED_ID,
                         CategoryEntity.UNCLASSIFIED_NAME,
                         0xFF9E9E9EL,
-                        Level.M.name,
+                        Level.H.name,
                     ),
                 )
+                Migrations.seedBurst(db)
                 Level.entries.forEach { level ->
                     val c = LevelConfigEntity.defaults(level)
                     db.execSQL(

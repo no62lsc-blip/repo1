@@ -38,6 +38,10 @@ import kr.opsalert.ui.messages.MessagesViewModel
 import kr.opsalert.ui.tagging.TaggingScreen
 import kr.opsalert.ui.tagging.TaggingViewModel
 import kr.opsalert.ui.tags.TagsScreen
+import kr.opsalert.ui.conditions.ConditionEditScreen
+import kr.opsalert.ui.conditions.ConditionEditViewModel
+import kr.opsalert.ui.conditions.ConditionsScreen
+import kr.opsalert.ui.conditions.ConditionsViewModel
 import kr.opsalert.ui.tags.TagsViewModel
 import kr.opsalert.ui.theme.OpsAlertTheme
 import kr.opsalert.ui.unclassified.UnclassifiedScreen
@@ -62,6 +66,7 @@ class ScreensRenderTest {
 
     private lateinit var db: AppDatabase
     private lateinit var tagging: TaggingService
+    private lateinit var graph: kr.opsalert.TestGraph
     private val sender = "15441544"
     private var templateId = 0L
     private var messageId = 0L
@@ -74,10 +79,9 @@ class ScreensRenderTest {
         val settings = SettingsRepository(context)
         settings.currentSenders().forEach { settings.removeSender(it) }
         settings.addSender(sender)
-        val tags = TagService(db)
-        val service = ClassificationService(db.templateDao(), db.categoryDao(), db.levelRuleDao(), settings, tags)
-        val pipeline = IngestPipeline(settings, MessageRepository(db.messageDao()), service, tags)
-        tagging = TaggingService(db, tags)
+        graph = kr.opsalert.TestGraph(db, settings)
+        val pipeline = graph.pipeline
+        tagging = graph.tagging
         var t = 1_764_500_000_000L
         listOf(
             "[W][10:00:00] [rnexia01] IRS QDepth DUIP1 : 5000 (FS Usage 3 %)",
@@ -125,6 +129,8 @@ class ScreensRenderTest {
         compose.setContent { OpsAlertTheme { TaggingScreen(onDone = { done = true }, viewModel = vm) } }
         settle()
         assertTrue(vm.state.value?.previewExtra != null)
+        assertTrue(exists("3. 변수"))
+        assertTrue(exists("{N1}", substring = true))
         shot("1_tagging")
         compose.onNodeWithText("DUIP1").performScrollTo().performClick()
         settle()
@@ -137,7 +143,8 @@ class ScreensRenderTest {
             val t = db.templateDao().get(templateId)!!
             assertTrue(t.pattern, "<*>" in t.pattern && "DUIP1" !in t.pattern)
             val names = db.tagDao().all().map { it.key.display }
-            assertTrue(names.toString(), names.containsAll(listOf("서버:rnexia02", "서버군:rnexia*", "현상:큐적체")))
+            assertTrue(names.toString(), names.containsAll(listOf("서버:rnexia02", "서버군:rnexia*")))
+            assertTrue(t.varDefs.orEmpty(), "큐길이" in t.varDefs.orEmpty())
         }
     }
 
@@ -167,21 +174,65 @@ class ScreensRenderTest {
             }
         }
         settle()
-        assertTrue(exists("분류 근거"))
+        assertTrue(exists("판정"))
+        assertTrue(exists("분류되지 않은 문자는 항상 H", substring = true))
         shot("5_message_detail")
     }
 
+    private fun queueCategory(): Long = runBlocking {
+        tagging.moveTemplates(listOf(templateId), kr.opsalert.classify.CategoryChoice.New("큐적체", kr.opsalert.classifier.Level.L), movePast = true)
+        graph.baselines.recompute()
+        db.categoryDao().findByName("큐적체")!!.id
+    }
+
     @Test
-    fun categoryDetailAndTags() {
+    fun categoryDetailWithConditionsAndBaselines() {
+        val cat = queueCategory()
         compose.setContent {
             OpsAlertTheme {
-                CategoryDetailScreen(onOpenTemplate = {}, onDeleted = {}, viewModel = CategoryDetailViewModel(SavedStateHandle(mapOf("id" to 1L)), db, tagging))
+                CategoryDetailScreen(
+                    onOpenTemplate = {}, onDeleted = {},
+                    viewModel = CategoryDetailViewModel(SavedStateHandle(mapOf("id" to cat)), db, tagging, graph.baselines),
+                )
             }
         }
         settle()
-        assertTrue(exists("등급 규칙"))
+        assertTrue(exists("관제 조건 (③ 카테고리+자동태그)"))
+        assertTrue(exists("큐 급증"))
+        assertTrue(exists("학습 중", substring = true))
         shot("6_category")
-        // 글 입력칸이 든 대화상자는 Robolectric에서 idle 되지 않아 열지 않는다 (규칙 추가는 TaggingFlowTest 로직 테스트로 확인)
+    }
+
+    @Test
+    fun conditionsListAndEditor() {
+        val cat = queueCategory()
+        compose.setContent { OpsAlertTheme { ConditionsScreen(onOpen = {}, onAdd = {}, viewModel = ConditionsViewModel(db)) } }
+        settle()
+        assertTrue(exists("전체 대량 발생"))
+        assertTrue(exists("큐 급증"))
+        shot("8_conditions")
+    }
+
+    @Test
+    fun conditionEditorPreviewsBeforeSave() {
+        val cat = queueCategory()
+        val queueId = runBlocking { db.conditionDao().all().first { it.condition.name == "큐 급증" }.condition.id }
+        val vm = ConditionEditViewModel(SavedStateHandle(mapOf("id" to queueId, "categoryId" to 0L)), db, graph.monitor)
+        compose.setContent { OpsAlertTheme { ConditionEditScreen(onDone = {}, viewModel = vm) } }
+        settle()
+        assertTrue(exists("평소 대비"))
+        assertTrue(exists("직전 대비 N배"))
+        shot("9_condition_edit")
+        compose.onNodeWithText("저장").performScrollTo().performClick()
+        settle()
+        assertTrue(vm.confirm.value.orEmpty(), vm.confirm.value.orEmpty().contains("하루"))
+
+        // 새 조건: 빈 이름이면 저장 안 됨
+        val fresh = ConditionEditViewModel(SavedStateHandle(mapOf("id" to 0L, "categoryId" to cat)), db, graph.monitor)
+        settle()
+        fresh.askSave()
+        settle()
+        assertTrue(fresh.error.value.orEmpty().contains("이름"))
     }
 
     @Test

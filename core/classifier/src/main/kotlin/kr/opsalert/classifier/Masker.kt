@@ -59,6 +59,76 @@ object Masker {
         return s
     }
 
+    /**
+     * 마스킹 결과와 함께 각 마스크 뒤에 있던 원래 값을 돌려준다. 토큰 나누기는 mask()와 같다.
+     * 값에 공백이 있어도(날짜+시각) 한 토큰으로 남도록, 바꾸는 동안에는 \u0001..\u0002 표식을 쓴다.
+     * 표식 안의 번호는 g~z 글자로 적어 숫자·16진수 규칙에 걸리지 않게 한다.
+     */
+    fun maskDetailed(body: String): Detailed {
+        var s = normalize(body)
+        val found = mutableListOf<Pair<String, String>>()
+        for ((regex, token) in rules) {
+            s = regex.replace(s) { m ->
+                found += token to m.value
+                "\u0001" + encode(found.size - 1) + "\u0002"
+            }
+        }
+        val masked = ArrayList<String>()
+        val raw = ArrayList<String>()
+        val values = ArrayList<List<Pair<String, String>>>()
+        for (t in tokens(s)) {
+            val vs = ArrayList<Pair<String, String>>()
+            val m = StringBuilder()
+            val r = StringBuilder()
+            var i = 0
+            while (i < t.length) {
+                val c = t[i]
+                if (c == '\u0001') {
+                    val end = t.indexOf('\u0002', i)
+                    val v = found[decode(t.substring(i + 1, end))]
+                    vs += v
+                    m.append(v.first)
+                    r.append(v.second)
+                    i = end + 1
+                } else {
+                    m.append(c)
+                    r.append(c)
+                    i++
+                }
+            }
+            masked += m.toString()
+            raw += r.toString()
+            values += vs
+        }
+        return Detailed(masked, raw, values)
+    }
+
+    /** tokens: 마스킹 토큰, raw: 값을 되돌린 원래 토큰, values: 토큰마다 (마스크, 원래 값) 순서대로 */
+    data class Detailed(
+        val tokens: List<String>,
+        val raw: List<String>,
+        val values: List<List<Pair<String, String>>>,
+    )
+
+    private fun encode(n: Int): String {
+        var x = n
+        val sb = StringBuilder()
+        do {
+            sb.append('g' + x % 20)
+            x /= 20
+        } while (x > 0)
+        return sb.toString()
+    }
+
+    private fun decode(s: String): Int {
+        var n = 0
+        for (c in s.reversed()) n = n * 20 + (c - 'g')
+        return n
+    }
+
+    /** 토큰 안의 마스크 자리 (<NUM> 등) */
+    val MASK_IN_TOKEN = Regex("<(?:TS|IP|ID|NUM)>")
+
     fun tokens(masked: String): List<String> =
         if (masked.isEmpty()) emptyList() else masked.split(' ')
 

@@ -42,6 +42,8 @@ import kr.opsalert.ui.messages.MessageDetailScreen
 import kr.opsalert.ui.messages.MessagesScreen
 import kr.opsalert.ui.settings.SettingsScreen
 import kr.opsalert.ui.tagging.TaggingScreen
+import kr.opsalert.ui.conditions.ConditionEditScreen
+import kr.opsalert.ui.conditions.ConditionsScreen
 import kr.opsalert.ui.tags.TagsScreen
 import kr.opsalert.ui.theme.OpsAlertTheme
 import kr.opsalert.ui.unclassified.UnclassifiedScreen
@@ -61,7 +63,10 @@ private object Routes {
     const val CATEGORIES = "categories"
     const val CATEGORY = "category/{id}"
     const val TAGS = "tags"
+    const val CONDITIONS = "conditions"
+    const val CONDITION = "condition/{id}?categoryId={categoryId}"
 
+    fun condition(id: Long, categoryId: Long = 0) = "condition/$id?categoryId=$categoryId"
     fun template(id: Long) = "template/$id"
     fun message(id: Long) = "message/$id"
     fun category(id: Long) = "category/$id"
@@ -73,6 +78,8 @@ private object Routes {
         CATEGORIES to "카테고리 관리",
         CATEGORY to "카테고리",
         TAGS to "태그 관리",
+        CONDITIONS to "관제 조건",
+        CONDITION to "조건 편집",
     )
 }
 
@@ -161,6 +168,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenImport = { nav.navigate(Routes.IMPORT) },
                                 onOpenCategories = { nav.navigate(Routes.CATEGORIES) },
                                 onOpenTags = { nav.navigate(Routes.TAGS) },
+                                onOpenConditions = { nav.navigate(Routes.CONDITIONS) },
                             )
                         }
                         composable(Routes.IMPORT) {
@@ -182,9 +190,29 @@ class MainActivity : ComponentActivity() {
                             CategoryDetailScreen(
                                 onOpenTemplate = { nav.navigate(Routes.template(it)) },
                                 onDeleted = { nav.popBackStack() },
+                                onOpenCondition = { nav.navigate(Routes.condition(it)) },
+                                onAddCondition = { nav.navigate(Routes.condition(0, it)) },
                             )
                         }
                         composable(Routes.TAGS) { TagsScreen() }
+                        composable(Routes.CONDITIONS) {
+                            ConditionsScreen(
+                                onOpen = { nav.navigate(Routes.condition(it)) },
+                                onAdd = { nav.navigate(Routes.condition(0)) },
+                            )
+                        }
+                        composable(
+                            Routes.CONDITION,
+                            arguments = listOf(
+                                navArgument("id") { type = NavType.LongType },
+                                navArgument("categoryId") {
+                                    type = NavType.LongType
+                                    defaultValue = 0L
+                                },
+                            ),
+                        ) {
+                            ConditionEditScreen(onDone = { nav.popBackStack() })
+                        }
                     }
                 }
             }

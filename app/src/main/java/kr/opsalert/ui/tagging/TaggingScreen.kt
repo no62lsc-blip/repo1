@@ -45,6 +45,13 @@ import kr.opsalert.classify.CategoryChoice
 import kr.opsalert.ui.common.CategoryDialog
 import kr.opsalert.ui.common.CategoryLabel
 import kr.opsalert.ui.common.OptionalLevelSelector
+import kr.opsalert.ui.common.LevelSelector
+import kr.opsalert.classifier.VarDef
+import kr.opsalert.classifier.VarType
+import kr.opsalert.classifier.VarValues
+import kr.opsalert.classifier.Variables
+import kr.opsalert.classifier.ValueOp
+import kr.opsalert.classify.VarCondition
 import kr.opsalert.ui.common.tagKindColor
 
 /** 태깅 화면: 변수 자리 지정, 카테고리·등급, 태그 추천 수락 */
@@ -125,7 +132,24 @@ fun TaggingScreen(
         }
 
         HorizontalDivider()
-        Text("2. 카테고리와 등급", style = MaterialTheme.typography.titleMedium)
+        Text("2. 카테고리(현상)와 등급", style = MaterialTheme.typography.titleMedium)
+        if (s.draft.categoryHints.isNotEmpty()) {
+            Text("추천", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                s.draft.categoryHints.forEach { h ->
+                    val picked = when (val c = s.category) {
+                        is CategoryChoice.New -> c.name == h.name
+                        is CategoryChoice.Existing -> categories.firstOrNull { it.id == c.categoryId }?.name == h.name
+                        null -> false
+                    }
+                    FilterChip(
+                        selected = picked,
+                        onClick = { viewModel.applyHint(h) },
+                        label = { Text("${h.name} · ${h.defaultLevel}") },
+                    )
+                }
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (val c = s.category) {
                 null -> Text("미분류 (지정 안 함)", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -139,13 +163,42 @@ fun TaggingScreen(
         Text("이 유형만 따로 등급 지정", style = MaterialTheme.typography.labelLarge)
         OptionalLevelSelector(s.levelOverride, "기본", viewModel::setLevelOverride)
         Text(
-            "기본 = 카테고리 등급을 따름. 태그에 더 높은 등급이 있으면 그 등급으로 울립니다.",
+            "기본 = 카테고리 등급을 따름. 그 위에 관제 조건(값·발생량·시간)이 더해집니다. 미분류는 항상 H.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         HorizontalDivider()
-        Text("3. 태그", style = MaterialTheme.typography.titleMedium)
+        Text("3. 변수", style = MaterialTheme.typography.titleMedium)
+        if (s.varDefs.isEmpty()) {
+            Text("숫자나 <*> 자리가 없어 변수가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text(
+                Variables.display(s.pattern, s.varDefs),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "같은 카테고리에서 같은 이름은 같은 값으로 봅니다. '대상 구분'을 켠 값마다 평소값·직전값·묶기를 따로 셉니다. 조건은 이 카테고리 전체에 걸립니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val examples = s.exampleValues
+            s.varDefs.forEach { d ->
+                VarRow(
+                    def = d,
+                    example = examples[d.slotKey],
+                    condition = s.varConditions[d.name],
+                    canCondition = s.category != null,
+                    onRename = { viewModel.renameVar(d.slotKey, it) },
+                    onToggleKey = { viewModel.toggleVarKey(d.slotKey) },
+                    onCondition = { viewModel.setVarCondition(d.name, it) },
+                )
+            }
+        }
+
+        HorizontalDivider()
+        Text("4. 태그", style = MaterialTheme.typography.titleMedium)
         if (s.draft.suggestions.isEmpty()) {
             Text("추천할 태그가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -218,5 +271,74 @@ fun TaggingScreen(
                 categoryDialog = false
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VarRow(
+    def: VarDef,
+    example: String?,
+    condition: VarCondition?,
+    canCondition: Boolean,
+    onRename: (String) -> Unit,
+    onToggleKey: () -> Unit,
+    onCondition: (VarCondition) -> Unit,
+) {
+    androidx.compose.material3.OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("{${def.code}}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(def.name, onRename, Modifier.weight(1f), label = { Text("이름") }, singleLine = true)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("예: ${example ?: "-"}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Checkbox(checked = def.isKey, onCheckedChange = { onToggleKey() })
+                Text("대상 구분", style = MaterialTheme.typography.labelMedium)
+            }
+            if (def.type == VarType.NUMBER && canCondition) {
+                val c = condition ?: VarCondition(null)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf<Pair<ValueOp?, String>>(
+                        null to "조건 없음", ValueOp.GE to "≥ 고정값", ValueOp.LE to "≤ 고정값",
+                        ValueOp.PREV_RATIO to "직전 대비 N배", ValueOp.BASELINE to "평소 대비",
+                    ).forEach { (op, label) ->
+                        FilterChip(selected = c.op == op, onClick = {
+                            onCondition(
+                                c.copy(
+                                    op = op,
+                                    number = c.number ?: when (op) {
+                                        ValueOp.PREV_RATIO -> 2.0
+                                        else -> null
+                                    },
+                                ),
+                            )
+                        }, label = { Text(label) })
+                    }
+                }
+                when (c.op) {
+                    null -> Unit
+                    ValueOp.BASELINE -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(90, 95, 99).forEach { p ->
+                            FilterChip(selected = c.percentile == p, onClick = { onCondition(c.copy(percentile = p)) }, label = { Text("상위 ${100 - p}%") })
+                        }
+                    }
+                    else -> {
+                        var text by remember(def.slotKey, c.op) { mutableStateOf(c.number?.let { VarValues.fmt(it) }.orEmpty()) }
+                        OutlinedTextField(
+                            text,
+                            { v ->
+                                text = v
+                                onCondition(c.copy(number = v.replace(",", "").toDoubleOrNull()))
+                            },
+                            label = { Text(if (c.op == ValueOp.PREV_RATIO) "배 (15분 안 직전 값 대비)" else "값") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                        )
+                    }
+                }
+                if (c.op != null) LevelSelector(c.level) { onCondition(c.copy(level = it)) }
+            }
+        }
     }
 }

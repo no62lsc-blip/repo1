@@ -18,13 +18,16 @@ object DatabaseModule {
     fun database(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, AppDatabase.NAME)
             .addCallback(AppDatabase.seedCallback)
+            .addMigrations(kr.opsalert.data.db.Migrations.MIGRATION_2_3)
             .build()
 
     @Provides fun categoryDao(db: AppDatabase) = db.categoryDao()
     @Provides fun templateDao(db: AppDatabase) = db.templateDao()
-    @Provides fun levelRuleDao(db: AppDatabase) = db.levelRuleDao()
     @Provides fun messageDao(db: AppDatabase) = db.messageDao()
     @Provides fun alertDao(db: AppDatabase) = db.alertDao()
     @Provides fun levelConfigDao(db: AppDatabase) = db.levelConfigDao()
     @Provides fun tagDao(db: AppDatabase) = db.tagDao()
+    @Provides fun conditionDao(db: AppDatabase) = db.conditionDao()
+    @Provides fun baselineDao(db: AppDatabase) = db.baselineDao()
+    @Provides fun incidentDao(db: AppDatabase) = db.incidentDao()
 }

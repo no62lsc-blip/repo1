@@ -54,7 +54,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kr.opsalert.classifier.Level
-import kr.opsalert.classifier.MatchType
+import kotlinx.coroutines.flow.combine
+import kr.opsalert.classifier.BaselineStat
+import kr.opsalert.classifier.VarDefCodec
+import kr.opsalert.classifier.VarValues
+import kr.opsalert.classifier.Variables
+import kr.opsalert.classify.BaselineService
+import kr.opsalert.classify.ConditionMapper
+import kr.opsalert.classify.summary
+import kr.opsalert.classify.toStat
+import kr.opsalert.data.db.BaselineEntity
+import kr.opsalert.data.db.BaselineMode
+import kr.opsalert.ui.conditions.ConditionList
+import kr.opsalert.ui.conditions.ConditionRow
 import kr.opsalert.classify.TaggingService
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
@@ -65,12 +77,18 @@ import javax.inject.Inject
 @HiltViewModel
 class CategoryDetailViewModel @Inject constructor(
     savedState: SavedStateHandle,
-    db: AppDatabase,
+    private val db: AppDatabase,
     private val tagging: TaggingService,
+    private val baselineService: BaselineService,
 ) : ViewModel() {
     val id: Long = checkNotNull(savedState.get<Long>("id"))
     val category = db.categoryDao().observe(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val rules = db.levelRuleDao().observeForCategory(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val conditions = combine(db.conditionDao().observeForCategory(id), db.tagDao().observeSummaries()) { conds, tags ->
+        val tagName = tags.associate { it.tag.id to it.tag.key.display }
+        val catName = category.value?.name
+        conds.map { ConditionMapper.toSpec(it) }.map { ConditionRow(it, it.summary({ catName }, { t -> tagName[t] })) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val baselines = db.baselineDao().observeForCategory(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val templates = db.templateDao().observeInCategory(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val message = MutableStateFlow<String?>(null)
     val deleted = MutableStateFlow(false)
@@ -80,11 +98,18 @@ class CategoryDetailViewModel @Inject constructor(
         message.value = "저장했습니다. 이후 받는 문자부터 적용됩니다."
     }
 
-    fun addRule(type: MatchType, expr: String, level: Level) = viewModelScope.launch {
-        if (!tagging.addLevelRule(id, type, expr, level)) message.value = "정규식이 올바르지 않습니다."
+    fun setConditionEnabled(cid: Long, enabled: Boolean) = viewModelScope.launch { db.conditionDao().setEnabled(cid, enabled) }
+
+    fun freeze(b: BaselineEntity, on: Boolean) = viewModelScope.launch {
+        baselineService.setMode(b, if (on) BaselineMode.FROZEN else BaselineMode.AUTO)
     }
 
-    fun deleteRule(ruleId: Long) = viewModelScope.launch { tagging.deleteLevelRule(ruleId) }
+    fun setManual(b: BaselineEntity, value: Double) = viewModelScope.launch { baselineService.setMode(b, BaselineMode.MANUAL, value) }
+    fun resetBaseline(b: BaselineEntity) = viewModelScope.launch { baselineService.reset(b) }
+    fun recompute() = viewModelScope.launch {
+        val n = baselineService.recompute()
+        message.value = "평소값 ${n}개를 다시 계산했습니다."
+    }
     fun setEnabled(templateId: Long, enabled: Boolean) = viewModelScope.launch { tagging.setTemplateEnabled(templateId, enabled) }
 
     fun delete() = viewModelScope.launch {
@@ -103,10 +128,13 @@ private val palette = listOf(
 fun CategoryDetailScreen(
     onOpenTemplate: (Long) -> Unit,
     onDeleted: () -> Unit,
+    onOpenCondition: (Long) -> Unit = {},
+    onAddCondition: (Long) -> Unit = {},
     viewModel: CategoryDetailViewModel = hiltViewModel(),
 ) {
     val category by viewModel.category.collectAsStateWithLifecycle()
-    val rules by viewModel.rules.collectAsStateWithLifecycle()
+    val conditions by viewModel.conditions.collectAsStateWithLifecycle()
+    val baselines by viewModel.baselines.collectAsStateWithLifecycle()
     val templates by viewModel.templates.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val deleted by viewModel.deleted.collectAsStateWithLifecycle()
@@ -116,7 +144,7 @@ fun CategoryDetailScreen(
     var name by remember(c.id, c.name) { mutableStateOf(c.name) }
     var color by remember(c.id, c.color) { mutableStateOf(c.color) }
     var level by remember(c.id, c.defaultLevel) { mutableStateOf(c.defaultLevel) }
-    var addingRule by remember { mutableStateOf(false) }
+    var manualFor by remember { mutableStateOf<BaselineEntity?>(null) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -145,23 +173,26 @@ fun CategoryDetailScreen(
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
 
         HorizontalDivider()
-        Text("등급 규칙", style = MaterialTheme.typography.titleMedium)
+        Text("관제 조건 (③ 카테고리+자동태그)", style = MaterialTheme.typography.titleMedium)
         Text(
-            "본문에 키워드나 정규식이 맞으면 기본 등급 대신 규칙의 등급을 씁니다. 위에서부터 먼저 맞는 규칙 하나가 적용됩니다.",
+            "기본 등급 위에 값·발생량·시간 조건을 더합니다. 예: 큐길이가 평소 p95를 넘거나 15분 안에 2배가 되면 H.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        rules.forEach { r ->
-            ListItem(
-                headlineContent = { Text(r.expression, fontFamily = FontFamily.Monospace) },
-                supportingContent = { Text(if (r.matchType == MatchType.KEYWORD) "키워드" else "정규식") },
-                leadingContent = { Text(r.level.name, color = levelColor(r.level), style = MaterialTheme.typography.titleMedium) },
-                trailingContent = {
-                    IconButton(onClick = { viewModel.deleteRule(r.id) }) { Icon(Icons.Default.Delete, contentDescription = "삭제") }
-                },
-            )
-        }
-        OutlinedButton(onClick = { addingRule = true }) { Text("규칙 추가") }
+        ConditionList(conditions, onOpenCondition, viewModel::setConditionEnabled)
+        OutlinedButton(onClick = { onAddCondition(c.id) }) { Text("이 카테고리에 조건 추가") }
+
+        HorizontalDivider()
+        Text("평소값", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "변수·대상마다 지난 기간 값의 백분위입니다. 매일 다시 계산하고, 20건이 안 되면 '학습 중'입니다. 고정하면 다시 계산하지 않습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (baselines.isEmpty()) Text("아직 없음 (변수에 숫자가 쌓이면 생깁니다)", style = MaterialTheme.typography.bodySmall)
+        baselines.take(60).forEach { b -> BaselineRow(b, viewModel::freeze, { manualFor = it }, viewModel::resetBaseline) }
+        if (baselines.size > 60) Text("외 ${baselines.size - 60}개", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = viewModel::recompute) { Text("지금 다시 계산") }
 
         HorizontalDivider()
         Text("이 카테고리의 유형 ${templates.size}개", style = MaterialTheme.typography.titleMedium)
@@ -179,7 +210,7 @@ fun CategoryDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        row.template.pattern,
+                        row.template.varDefs?.let { Variables.display(row.template.pattern, VarDefCodec.decode(it).orEmpty()) } ?: row.template.pattern,
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 3,
@@ -196,36 +227,61 @@ fun CategoryDetailScreen(
         }
     }
 
-    if (addingRule) {
-        var type by remember { mutableStateOf(MatchType.KEYWORD) }
-        var expr by remember { mutableStateOf("") }
-        var ruleLevel by remember { mutableStateOf(Level.H) }
+    manualFor?.let { b ->
+        var text by remember(b) { mutableStateOf(b.manual?.let { VarValues.fmt(it) } ?: b.p95?.let { VarValues.fmt(it) }.orEmpty()) }
         AlertDialog(
-            onDismissRequest = { addingRule = false },
-            title = { Text("등급 규칙 추가") },
+            onDismissRequest = { manualFor = null },
+            title = { Text("${b.varName} · ${b.targetKey}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = type == MatchType.KEYWORD, onClick = { type = MatchType.KEYWORD })
-                        Text("키워드")
-                        RadioButton(selected = type == MatchType.REGEX, onClick = { type = MatchType.REGEX })
-                        Text("정규식")
-                    }
-                    OutlinedTextField(
-                        value = expr, onValueChange = { expr = it }, singleLine = true,
-                        label = { Text(if (type == MatchType.KEYWORD) "예: Severe" else "예: USAGE : 9[5-9]") },
-                    )
-                    Text("등급", style = MaterialTheme.typography.labelLarge)
-                    LevelSelector(ruleLevel) { ruleLevel = it }
+                    Text("직접 넣은 값을 '평소 대비' 조건의 기준으로 씁니다 (백분위 대신).", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(text, { text = it }, label = { Text("기준값") }, singleLine = true)
                 }
             },
             confirmButton = {
-                TextButton(enabled = expr.isNotBlank(), onClick = {
-                    viewModel.addRule(type, expr, ruleLevel)
-                    addingRule = false
-                }) { Text("추가") }
+                TextButton(enabled = text.replace(",", "").toDoubleOrNull() != null, onClick = {
+                    viewModel.setManual(b, text.replace(",", "").toDouble())
+                    manualFor = null
+                }) { Text("저장") }
             },
-            dismissButton = { TextButton(onClick = { addingRule = false }) { Text("취소") } },
+            dismissButton = { TextButton(onClick = { manualFor = null }) { Text("취소") } },
         )
     }
 }
+
+@Composable
+private fun BaselineRow(
+    b: BaselineEntity,
+    onFreeze: (BaselineEntity, Boolean) -> Unit,
+    onManual: (BaselineEntity) -> Unit,
+    onReset: (BaselineEntity) -> Unit,
+) {
+    val stat = b.toStat()
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("${b.varName} · ${b.targetKey}", style = MaterialTheme.typography.bodyMedium)
+        val values = if (b.mode == BaselineMode.MANUAL) {
+            "직접 입력 ${b.manual?.let { VarValues.fmt(it) }}"
+        } else if (!stat.ready) {
+            "학습 중 (${b.count}건 / ${BaselineStat.MIN_SAMPLES}건)"
+        } else {
+            "${b.count}건 · 중앙 ${fmt(b.p50)} · p90 ${fmt(b.p90)} · p95 ${fmt(b.p95)} · p99 ${fmt(b.p99)}"
+        }
+        Text(
+            values + when (b.mode) {
+                BaselineMode.AUTO -> ""
+                BaselineMode.FROZEN -> " · 고정"
+                BaselineMode.MANUAL -> ""
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (stat.ready) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { onFreeze(b, b.mode != BaselineMode.FROZEN) }) { Text(if (b.mode == BaselineMode.FROZEN) "고정 풀기" else "고정") }
+            TextButton(onClick = { onManual(b) }) { Text("직접 입력") }
+            if (b.mode != BaselineMode.AUTO) TextButton(onClick = { onReset(b) }) { Text("초기화") }
+        }
+    }
+    HorizontalDivider()
+}
+
+private fun fmt(v: Double?): String = v?.let { if (it >= 100) "%,.0f".format(it) else "%.1f".format(it) } ?: "-"

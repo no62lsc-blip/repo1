@@ -62,6 +62,15 @@ class SettingsViewModel @Inject constructor(
 
     fun setSimilarity(v: Float) = viewModelScope.launch { settings.setSimilarityThreshold(v) }
 
+    val monitor = settings.monitor.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000),
+        SettingsRepository.MonitorSettings(
+            SettingsRepository.DEFAULT_GROUP_WINDOW, SettingsRepository.DEFAULT_REMIND, SettingsRepository.DEFAULT_BASELINE_DAYS,
+        ),
+    )
+
+    fun setMonitor(m: SettingsRepository.MonitorSettings) = viewModelScope.launch { settings.setMonitorSettings(m) }
+
     private val _suggestions = MutableStateFlow<List<SmsInboxStats.SenderCount>>(emptyList())
     val suggestions = _suggestions.asStateFlow()
 
@@ -82,6 +91,7 @@ fun SettingsScreen(
     onOpenImport: () -> Unit,
     onOpenCategories: () -> Unit,
     onOpenTags: () -> Unit,
+    onOpenConditions: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val senders by viewModel.senders.collectAsStateWithLifecycle()
@@ -149,6 +159,27 @@ fun SettingsScreen(
             OutlinedButton(onClick = onOpenTags) { Text("태그 관리") }
         }
 
+        HorizontalDivider()
+        Text("관제", style = MaterialTheme.typography.titleLarge)
+        Button(onClick = onOpenConditions) { Text("관제 조건 (알림·억제)") }
+        val monitor by viewModel.monitor.collectAsStateWithLifecycle()
+        MinuteStepper("반복 묶기: 같은 유형·대상이 이 시간 안에 다시 오면 같은 사건", monitor.groupWindowMin, 30) {
+            viewModel.setMonitor(monitor.copy(groupWindowMin = it))
+        }
+        MinuteStepper("같은 사건이 계속되면 다시 알림", monitor.remindMin, 60) {
+            viewModel.setMonitor(monitor.copy(remindMin = it))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("평소값 계산 기간: ${monitor.baselineDays}일", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { viewModel.setMonitor(monitor.copy(baselineDays = monitor.baselineDays - 7)) }, enabled = monitor.baselineDays > 7) { Text("−7") }
+            TextButton(onClick = { viewModel.setMonitor(monitor.copy(baselineDays = monitor.baselineDays + 7)) }, enabled = monitor.baselineDays < 84) { Text("+7") }
+        }
+        Text(
+            "등급이 오르거나 값이 1.5배 이상 나빠지면 묶기와 상관없이 바로 다시 알립니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         val candidates = suggestions.filter { it.sender !in senders }
         if (candidates.isNotEmpty()) {
             HorizontalDivider()
@@ -162,5 +193,17 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MinuteStepper(label: String, minutes: Int, step: Int, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (minutes % 60 == 0) "${minutes / 60}시간" else "${minutes}분", style = MaterialTheme.typography.bodyMedium)
+        }
+        TextButton(onClick = { onChange(minutes - step) }, enabled = minutes > step) { Text("−") }
+        TextButton(onClick = { onChange(minutes + step) }, enabled = minutes < 24 * 60) { Text("+") }
     }
 }

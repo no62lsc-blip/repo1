@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kr.opsalert.classifier.CategoryHints
 import kr.opsalert.classifier.Level
+import kr.opsalert.classifier.VarDef
+import kr.opsalert.classifier.Variables
+import kr.opsalert.classify.VarCondition
 import kr.opsalert.classifier.Masker
 import kr.opsalert.classifier.TagKey
 import kr.opsalert.classifier.TagSuggestion
@@ -42,7 +46,14 @@ data class TaggingUiState(
     val previewExtra: Int? = null,
     val saving: Boolean = false,
     val result: TaggingResult? = null,
+    val varDefs: List<VarDef> = emptyList(),
+    /** 변수 이름 -> 값 조건 */
+    val varConditions: Map<String, VarCondition> = emptyMap(),
 ) {
+    /** 예시 문자에서 뽑은 변수 값 (slotKey -> 값) */
+    val exampleValues: Map<String, String>
+        get() = draft.examples.firstOrNull()?.let { Variables.extract(pattern, it) }.orEmpty()
+
     val pattern: String get() = Masker.join(tokens)
     val tooBroad: Boolean get() = TemplateMiner.literalRatio(tokens) < TemplateMiner.DEFAULT_MIN_LITERAL_RATIO
 }
@@ -76,6 +87,8 @@ class TaggingViewModel @Inject constructor(
                 levelOverride = d.template.levelOverride,
                 selectedTags = d.suggestions.filter { it.preselected }.map { it.key }.toSet(),
                 customTags = d.customTags,
+                varDefs = d.varDefs,
+                varConditions = d.varConditions,
             )
             refreshPreview()
         }
@@ -91,9 +104,40 @@ class TaggingViewModel @Inject constructor(
                 cur == Masker.WILDCARD -> return@update s
                 else -> Masker.WILDCARD
             }
-            s.copy(tokens = s.tokens.toMutableList().also { it[i] = next }, previewExtra = null)
+            val tokens = s.tokens.toMutableList().also { it[i] = next }
+            s.copy(tokens = tokens, previewExtra = null, varDefs = resuggest(s, Masker.join(tokens)))
         }
         refreshPreview()
+    }
+
+    /** 패턴이 바뀌면 변수를 다시 추천하되, 같은 자리의 이름·대상 구분은 유지 */
+    private fun resuggest(s: TaggingUiState, pattern: String): List<VarDef> {
+        val ex = s.draft.examples.firstOrNull() ?: return emptyList()
+        val old = s.varDefs.associateBy { it.slotKey }
+        return tagging.suggestVars(pattern, ex, s.draft.category.name.takeIf { s.draft.category.id != CategoryEntity.UNCLASSIFIED_ID })
+            .map { d -> old[d.slotKey]?.takeIf { it.type == d.type }?.let { d.copy(name = it.name, isKey = it.isKey) } ?: d }
+    }
+
+    fun renameVar(slotKey: String, name: String) = _state.update { st ->
+        st ?: return@update null
+        val clean = name.replace("|", "")
+        val old = st.varDefs.firstOrNull { it.slotKey == slotKey }?.name
+        val conds = st.varConditions[old]?.let { c -> st.varConditions - old!! + (clean to c) } ?: st.varConditions
+        st.copy(varDefs = st.varDefs.map { if (it.slotKey == slotKey) it.copy(name = clean) else it }, varConditions = conds)
+    }
+
+    fun toggleVarKey(slotKey: String) = _state.update { st ->
+        st?.copy(varDefs = st.varDefs.map { if (it.slotKey == slotKey) it.copy(isKey = !it.isKey) else it })
+    }
+
+    fun setVarCondition(name: String, c: VarCondition) = _state.update { st ->
+        st?.copy(varConditions = st.varConditions + (name to c))
+    }
+
+    /** 추천 카테고리 고르기: 같은 이름 카테고리가 있으면 그것, 없으면 새로 (추천 기본 등급) */
+    fun applyHint(h: CategoryHints.Hint) {
+        val existing = categories.value.firstOrNull { it.name == h.name }
+        setCategory(existing?.let { CategoryChoice.Existing(it.id) } ?: CategoryChoice.New(h.name, h.defaultLevel))
     }
 
     private fun refreshPreview() {
@@ -135,6 +179,8 @@ class TaggingViewModel @Inject constructor(
                     rejected = all.filter { it.key !in s.selectedTags },
                     customTags = s.customTags,
                     moveMatching = s.moveMatching,
+                    varDefs = s.varDefs.map { it.copy(name = it.name.trim().ifEmpty { it.code }) },
+                    varConditions = s.varConditions,
                 ),
             )
             _state.update { it?.copy(saving = false, result = result) }

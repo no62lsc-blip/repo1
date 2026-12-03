@@ -179,12 +179,21 @@ private fun MessageItem(row: MessageRow, modifier: Modifier) {
     ) {
         Box(Modifier.padding(top = 6.dp).size(10.dp).background(levelColor(row.level), CircleShape))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                "${formatTime(row.receivedAt)} · ${row.level} · ${row.categoryName}" +
-                    if (row.source == MessageSource.MMS) " · 장문" else "",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "${formatTime(row.receivedAt)} · ${row.level} · ${row.categoryName}" +
+                        if (row.source == MessageSource.MMS) " · 장문" else "",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (row.alertState != kr.opsalert.classifier.AlertState.NONE) {
+                    Text(
+                        row.alertState.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kr.opsalert.ui.common.alertStateColor(row.alertState),
+                    )
+                }
+            }
             Text(kr.opsalert.classifier.Masker.normalize(row.body), style = MaterialTheme.typography.bodyMedium)
             val tags = parseTags(row.tags)
             if (tags.isNotEmpty()) {

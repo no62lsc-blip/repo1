@@ -24,12 +24,16 @@ data class IncomingMessage(
 sealed interface IngestResult {
     data object FilteredOut : IngestResult
     data object Duplicate : IngestResult
-    data class Stored(val messageId: Long, val classification: kr.opsalert.classify.Classification) : IngestResult
+    data class Stored(
+        val messageId: Long,
+        val classification: kr.opsalert.classify.Classification,
+        val judgement: kr.opsalert.classify.Judgement,
+    ) : IngestResult
 }
 
 /**
- * 수신 문자 처리 진입점: 발신번호 필터 -> 중복 확인 -> 분류 -> 저장.
- * 4단계에서 저장 뒤에 알람이 붙는다.
+ * 수신 문자 처리 진입점: 발신번호 필터 -> 중복 확인 -> 분류(기본 등급·태그·변수) -> 저장 -> 조건 판정·묶기.
+ * 4단계에서 판정 뒤에 알람이 붙는다.
  */
 @Singleton
 class IngestPipeline @Inject constructor(
@@ -37,6 +41,7 @@ class IngestPipeline @Inject constructor(
     private val messages: MessageRepository,
     private val classifier: ClassificationService,
     private val tags: kr.opsalert.classify.TagService,
+    private val monitor: kr.opsalert.classify.MonitorService,
 ) {
     suspend fun ingest(msg: IncomingMessage): IngestResult {
         val sender = SenderNormalizer.normalize(msg.sender)
@@ -60,11 +65,16 @@ class IngestPipeline @Inject constructor(
             categoryId = c.categoryId,
             level = c.level,
             classifiedBy = c.classifiedBy,
+            vars = c.vars,
+            targetKey = c.targetKey,
         )
         val id = messages.insert(entity) ?: return IngestResult.Duplicate
         tags.saveMessageTags(id, c.tagIds)
-        Log.i(TAG, "stored message $id from $sender (${msg.source}) -> ${c.level} ${c.classifiedBy} ${c.matchKind}")
-        return IngestResult.Stored(id, c)
+        // 사용자 지정 조건 -> 억제 -> 발생량 -> 묶기 (4단계에서 judgement.state == NOTIFIED 일 때 알람)
+        val j = monitor.judge(id, c.level, c.classifiedBy, c.categoryName)
+        val result = c.copy(level = j.level, classifiedBy = j.by)
+        Log.i(TAG, "stored message $id from $sender (${msg.source}) -> ${j.level} ${j.by} ${j.state} ${c.matchKind}")
+        return IngestResult.Stored(id, result, j)
     }
 
     private companion object {

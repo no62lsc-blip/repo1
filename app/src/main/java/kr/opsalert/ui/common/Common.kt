@@ -157,7 +157,7 @@ fun OptionalLevelSelector(level: Level?, noneLabel: String, onChange: (Level?) -
     }
 }
 
-/** "HOST|rnexia01\nSYMPTOM|큐적체" -> [(HOST, rnexia01), ...] */
+/** "HOST|rnexia01\nCUSTOM|작업" -> [(HOST, rnexia01), ...]. 모르는 종류(옛 현상 태그)는 건너뛴다 */
 fun parseTags(raw: String?): List<Pair<TagKind, String>> =
     raw.orEmpty().split('\n').filter { '|' in it }.mapNotNull { line ->
         val (k, n) = line.split('|', limit = 2)
@@ -168,7 +168,6 @@ fun tagKindColor(kind: TagKind): Color = when (kind) {
     TagKind.HOST, TagKind.HOST_GROUP -> Color(0xFF1E88E5)
     TagKind.DB -> Color(0xFF8E24AA)
     TagKind.TARGET -> Color(0xFF6D4C41)
-    TagKind.SYMPTOM -> Color(0xFFF4511E)
     TagKind.CUSTOM -> Color(0xFF00897B)
 }
 
@@ -187,7 +186,15 @@ fun classifiedByLabel(by: ClassifiedBy): String = when (by) {
     ClassifiedBy.LEVEL_RULE -> "카테고리 등급 규칙"
     ClassifiedBy.MANUAL -> "직접 지정"
     ClassifiedBy.UNMATCHED -> "처음 보는 유형 (미분류)"
-    ClassifiedBy.TAG -> "태그 등급"
+    ClassifiedBy.TAG -> "태그 등급 (3단계 기록)"
+    ClassifiedBy.CONDITION -> "사용자 지정 조건"
+}
+
+fun alertStateColor(s: kr.opsalert.classifier.AlertState): Color = when (s) {
+    kr.opsalert.classifier.AlertState.NOTIFIED -> Color(0xFFE53935)
+    kr.opsalert.classifier.AlertState.GROUPED -> Color(0xFF757575)
+    kr.opsalert.classifier.AlertState.SUPPRESSED -> Color(0xFF8E24AA)
+    kr.opsalert.classifier.AlertState.NONE -> Color(0xFF9E9E9E)
 }
 
 private val dateTime = SimpleDateFormat("MM/dd HH:mm:ss", Locale.KOREA)

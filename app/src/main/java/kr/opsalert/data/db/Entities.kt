@@ -49,28 +49,8 @@ data class TemplateEntity(
     val firstSeen: Long,
     val lastSeen: Long,
     val enabled: Boolean = true,
-)
-
-@Entity(
-    tableName = "level_rule",
-    indices = [Index(value = ["categoryId", "priority"])],
-    foreignKeys = [
-        ForeignKey(
-            entity = CategoryEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["categoryId"],
-            onDelete = ForeignKey.CASCADE,
-        ),
-    ],
-)
-data class LevelRuleEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val categoryId: Long,
-    val matchType: MatchType,
-    val expression: String,
-    val level: Level,
-    /** 작을수록 먼저 평가 */
-    val priority: Int,
+    /** 변수 정의 (VarDefCodec). null = 아직 안 정함 -> 자동 추천을 쓴다 */
+    val varDefs: String? = null,
 )
 
 /** 메시지 수신 경로. */
@@ -83,6 +63,7 @@ enum class MessageSource { SMS, MMS, IMPORT }
         Index(value = ["receivedAt"]),
         Index(value = ["templateId"]),
         Index(value = ["categoryId"]),
+        Index(value = ["incidentKey"]),
     ],
 )
 data class MessageEntity(
@@ -100,6 +81,15 @@ data class MessageEntity(
     val categoryId: Long = CategoryEntity.UNCLASSIFIED_ID,
     val level: Level,
     val classifiedBy: ClassifiedBy = ClassifiedBy.UNMATCHED,
+    /** 뽑은 변수 값 (VarValues.encode) */
+    val vars: String? = null,
+    /** 대상 구분 값. 평소값·직전값·묶기 기준 */
+    val targetKey: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "NONE")
+    val alertState: kr.opsalert.classifier.AlertState = kr.opsalert.classifier.AlertState.NONE,
+    /** 판정 메모: 어떤 조건이 맞았는지 */
+    val decisionNote: String? = null,
+    val incidentKey: String? = null,
 )
 
 enum class AlertStatus { ACTIVE, ACKED }
@@ -168,7 +158,7 @@ data class LevelConfigEntity(
     }
 }
 
-/** 태그. (종류, 이름)이 같으면 같은 태그. */
+/** 태그. (종류, 이름)이 같으면 같은 태그. 이름표일 뿐 등급·억제는 조건(condition)이 정한다. */
 @Entity(
     tableName = "tag",
     indices = [Index(value = ["kind", "name"], unique = true)],
@@ -177,9 +167,8 @@ data class TagEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val kind: kr.opsalert.classifier.TagKind,
     val name: String,
-    /** 이 태그가 붙은 문자의 최소 등급. 여러 태그·카테고리 중 가장 높은 등급이 이긴다. null = 영향 없음 */
+    /** 3단계 기록. 3.5부터 쓰지 않는다 (마이그레이션 때 조건으로 옮김). 열을 지우면 태그 테이블을 다시 만들어야 해서 남겨 둔다. */
     val level: Level? = null,
-    /** 4단계: 억제(무음) 종료 시각. null = 억제 안 함 */
     val mutedUntil: Long? = null,
 ) {
     val key get() = kr.opsalert.classifier.TagKey(kind, name)
@@ -229,3 +218,87 @@ data class TemplateTagEntity(val templateId: Long, val tagId: Long)
     ],
 )
 data class MessageTagEntity(val messageId: Long, val tagId: Long)
+
+/**
+ * 사용자 지정 조건 (알림/억제). 범위 단계, 시간, 발동(값/발생량), 등급.
+ * tagIds 는 "1,2,3". volumeMode 가 null 이면 발생량 조건 없음.
+ */
+@Entity(tableName = "condition", indices = [Index(value = ["categoryId"])])
+data class ConditionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val kind: kr.opsalert.classifier.CondKind,
+    val tier: kr.opsalert.classifier.Tier,
+    val categoryId: Long? = null,
+    val tagIds: String = "",
+    val days: Int = kr.opsalert.classifier.TimeSpec.ALL_DAYS,
+    val startMinute: Int? = null,
+    val endMinute: Int? = null,
+    val until: Long? = null,
+    val useValue: Boolean = false,
+    val valueMatch: kr.opsalert.classifier.Combine = kr.opsalert.classifier.Combine.OR,
+    val volumeMode: kr.opsalert.classifier.VolumeMode? = null,
+    val volumeMinutes: Int = 1,
+    val volumeCount: Int = 10,
+    val combine: kr.opsalert.classifier.Combine = kr.opsalert.classifier.Combine.OR,
+    val level: Level = Level.H,
+    val allowH: Boolean = true,
+    val suppressVolume: Boolean = false,
+    val enabled: Boolean = true,
+    val createdAt: Long = 0,
+)
+
+/** 조건의 값 조건 한 줄 */
+@Entity(
+    tableName = "condition_value",
+    indices = [Index(value = ["conditionId"])],
+    foreignKeys = [
+        ForeignKey(entity = ConditionEntity::class, parentColumns = ["id"], childColumns = ["conditionId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class ConditionValueEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val conditionId: Long,
+    val position: Int,
+    val varName: String,
+    val op: kr.opsalert.classifier.ValueOp,
+    val number: Double? = null,
+    val text: String? = null,
+    val percentile: Int = 95,
+)
+
+enum class BaselineMode { AUTO, FROZEN, MANUAL }
+
+/** 평소값. (카테고리, 변수 이름, 대상)마다 백분위. 매일 다시 계산(AUTO), 고정(FROZEN), 직접 입력(MANUAL). */
+@Entity(
+    tableName = "baseline",
+    primaryKeys = ["categoryId", "varName", "targetKey"],
+    foreignKeys = [
+        ForeignKey(entity = CategoryEntity::class, parentColumns = ["id"], childColumns = ["categoryId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class BaselineEntity(
+    val categoryId: Long,
+    val varName: String,
+    val targetKey: String,
+    val count: Int,
+    val p50: Double?,
+    val p90: Double?,
+    val p95: Double?,
+    val p99: Double?,
+    val computedAt: Long,
+    val mode: BaselineMode = BaselineMode.AUTO,
+    val manual: Double? = null,
+)
+
+/** 묶기 상태: 같은 유형·같은 대상의 진행 중 사건 */
+@Entity(tableName = "incident")
+data class IncidentEntity(
+    @PrimaryKey val key: String,
+    val firstAt: Long,
+    val lastAt: Long,
+    val lastNotifiedAt: Long,
+    val level: Level,
+    val notifiedValue: Double?,
+    val count: Int,
+)

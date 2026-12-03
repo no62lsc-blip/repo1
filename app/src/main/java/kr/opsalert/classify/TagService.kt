@@ -2,8 +2,6 @@ package kr.opsalert.classify
 
 import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.Level
-import kr.opsalert.classifier.LevelResolver
-import kr.opsalert.classifier.LevelRuleRef
 import kr.opsalert.classifier.Masker
 import kr.opsalert.classifier.TagMatcher
 import kr.opsalert.classifier.TagSuggester
@@ -13,30 +11,53 @@ import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
 import kr.opsalert.data.db.MessageTagEntity
 import kr.opsalert.data.db.TagEntity
+import kr.opsalert.data.db.TemplateEntity
+import kr.opsalert.classifier.VarDef
+import kr.opsalert.classifier.VarDefCodec
+import kr.opsalert.classifier.Variables
 import kr.opsalert.data.db.toRef
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 등급 결정: 카테고리 규칙·템플릿 지정·기본 등급으로 정한 뒤, 붙은 태그 중 더 높은 등급이 있으면 그것을 쓴다. */
+/**
+ * 기본 등급: 템플릿 지정 > 카테고리 기본. 미분류는 항상 H.
+ * 그 위에 사용자 지정 조건(MonitorService)이 등급·억제·발생량을 더한다.
+ */
 object LevelPolicy {
-    data class Result(val level: Level, val by: ClassifiedBy, val rule: LevelRuleRef?, val tag: TagEntity?)
+    data class Result(val level: Level, val by: ClassifiedBy)
 
-    fun decide(
-        body: String,
-        category: CategoryEntity,
-        rules: List<LevelRuleRef>,
-        levelOverride: Level?,
-        tags: Collection<TagEntity>,
-    ): Result {
-        val d = LevelResolver.resolve(body, rules, levelOverride, category.defaultLevel)
-        val top = tags.filter { it.level != null }.maxByOrNull { it.level!! }
-        if (top != null && top.level!! > d.level) return Result(top.level, ClassifiedBy.TAG, d.rule, top)
-        val by = when {
-            category.id == CategoryEntity.UNCLASSIFIED_ID -> ClassifiedBy.UNMATCHED
-            d.rule != null -> ClassifiedBy.LEVEL_RULE
-            else -> ClassifiedBy.TEMPLATE
+    fun base(category: CategoryEntity, levelOverride: Level?): Result =
+        if (category.id == CategoryEntity.UNCLASSIFIED_ID) {
+            Result(Level.H, ClassifiedBy.UNMATCHED)
+        } else {
+            Result(levelOverride ?: category.defaultLevel, ClassifiedBy.TEMPLATE)
         }
-        return Result(d.level, by, d.rule, null)
+}
+
+/** 템플릿 변수 정의와 값 뽑기 */
+@Singleton
+class VariableService @Inject constructor(private val db: AppDatabase) {
+    /** 저장된 정의 (없거나 템플릿이 바뀌었으면 추천해서 저장) */
+    suspend fun defsFor(t: TemplateEntity, categoryName: String?, example: String): List<VarDef> {
+        val defs = VarDefCodec.resolve(t.varDefs, t.pattern, example, categoryName)
+        val enc = VarDefCodec.encode(defs)
+        if (enc != t.varDefs) db.templateDao().setVarDefs(t.id, enc)
+        return defs
+    }
+
+    fun values(t: TemplateEntity, defs: List<VarDef>, body: String): Pair<String?, String> {
+        val v = Variables.values(t.pattern, defs, body)
+        return v.encode().ifEmpty { null } to (v.targetKey ?: "t${t.id}")
+    }
+
+    /** 정의가 바뀐 뒤 이 템플릿 문자의 값을 다시 뽑는다 */
+    suspend fun reextract(templateId: Long) {
+        val t = db.templateDao().get(templateId) ?: return
+        val defs = VarDefCodec.decode(t.varDefs) ?: return
+        db.messageDao().forTemplate(templateId).forEach { m ->
+            val (vars, key) = values(t, defs, m.body)
+            db.messageDao().setVars(m.id, vars, key)
+        }
     }
 }
 

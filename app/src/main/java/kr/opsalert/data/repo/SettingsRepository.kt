@@ -28,6 +28,33 @@ class SettingsRepository @Inject constructor(
         /** 마지막으로 처리한 MMS _id. -1이면 아직 기준점을 잡지 않음 */
         val LAST_MMS_ID = longPreferencesKey("last_mms_id")
         val SIMILARITY = floatPreferencesKey("similarity_threshold")
+        val GROUP_WINDOW = androidx.datastore.preferences.core.intPreferencesKey("group_window_min")
+        val REMIND = androidx.datastore.preferences.core.intPreferencesKey("remind_min")
+        val BASELINE_DAYS = androidx.datastore.preferences.core.intPreferencesKey("baseline_days")
+    }
+
+    /**
+     * 관제 설정. 묶기: 같은 유형·대상이 groupWindowMin 안에 다시 오면 같은 사건, remindMin 마다 다시 알림.
+     * 실제 문자 시뮬레이션에서 1시간 간격 반복 문자가 많아 기본값을 2시간/4시간으로 잡았다.
+     */
+    data class MonitorSettings(val groupWindowMin: Int, val remindMin: Int, val baselineDays: Int)
+
+    val monitor: Flow<MonitorSettings> = context.dataStore.data.map {
+        MonitorSettings(
+            it[Keys.GROUP_WINDOW] ?: DEFAULT_GROUP_WINDOW,
+            it[Keys.REMIND] ?: DEFAULT_REMIND,
+            it[Keys.BASELINE_DAYS] ?: DEFAULT_BASELINE_DAYS,
+        )
+    }
+
+    suspend fun monitorSettings(): MonitorSettings = monitor.first()
+
+    suspend fun setMonitorSettings(s: MonitorSettings) {
+        context.dataStore.edit {
+            it[Keys.GROUP_WINDOW] = s.groupWindowMin.coerceIn(5, 24 * 60)
+            it[Keys.REMIND] = s.remindMin.coerceIn(10, 24 * 60)
+            it[Keys.BASELINE_DAYS] = s.baselineDays.coerceIn(7, 90)
+        }
     }
 
     /** 유사 일치 임계치 (기본 0.8) */
@@ -62,5 +89,8 @@ class SettingsRepository @Inject constructor(
 
     companion object {
         const val DEFAULT_SIMILARITY = 0.8f
+        const val DEFAULT_GROUP_WINDOW = 120
+        const val DEFAULT_REMIND = 240
+        const val DEFAULT_BASELINE_DAYS = 28
     }
 }

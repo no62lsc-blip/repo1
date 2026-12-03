@@ -6,7 +6,6 @@ enum class TagKind(val label: String) {
     HOST_GROUP("서버군"),
     DB("DB"),
     TARGET("대상"),
-    SYMPTOM("현상"),
     CUSTOM("태그"),
 }
 
@@ -102,7 +101,8 @@ class TagMatcher(rules: List<TagRuleRef>) {
 /**
  * 처음 보는 유형에 붙일 태그를 추천한다. 세 가지 근거를 쓴다.
  * 1. 학습: 전에 수락한 태그 규칙에 맞으면 체크된 상태로 추천
- * 2. 글자 모양: 괄호 안 영문+숫자 = 서버, 대문자 단어 = DB, _ 들어간 이름 = 대상, 키워드 = 현상
+ * 2. 글자 모양: 괄호 안 영문+숫자 = 서버, 대문자 단어 = DB, _ 들어간 이름 = 대상
+ *    (무슨 일인지(현상)는 태그가 아니라 카테고리로 본다: CategoryHints)
  * 3. 통계: 여러 템플릿에 반복되는 대문자 단어는 DB일 가능성이 높아 체크
  * 거절한 태그는 다시 추천하지 않는다.
  */
@@ -168,15 +168,7 @@ class TagSuggester(
             }
         }
 
-        // 3) 현상 키워드
-        val normalized = Masker.normalize(body)
-        for ((name, regex) in SYMPTOMS) {
-            if (Regex(regex).containsMatchIn(normalized)) {
-                add(TagSuggestion(TagKey(TagKind.SYMPTOM, name), TagRuleMode.KEYWORD, regex, true, "키워드"))
-            }
-        }
-
-        val order = listOf(TagKind.HOST, TagKind.HOST_GROUP, TagKind.DB, TagKind.SYMPTOM, TagKind.TARGET, TagKind.CUSTOM)
+        val order = listOf(TagKind.HOST, TagKind.HOST_GROUP, TagKind.DB, TagKind.TARGET, TagKind.CUSTOM)
         return out.values.sortedWith(
             compareBy<TagSuggestion> { if (it.knownTagId != null) 0 else 1 }.thenBy { order.indexOf(it.key.kind) },
         )
@@ -195,19 +187,6 @@ class TagSuggester(
         /** 대문자 3~10자 (끝에 숫자 허용): DOSPR, DOINDB, BIELO001 */
         val DB_LIKE = Regex("[A-Z]{3,10}\\d*")
 
-        /** 현상 태그 이름 -> 정규식 (본문 정리 후 검사) */
-        val SYMPTOMS: List<Pair<String, String>> = listOf(
-            "테이블스페이스" to "(?i)tablespace|\\w+_TBS\\b|\\bTS_\\w+ USAGE",
-            "프로세스다운" to "(?i)\\bdown\\b",
-            "큐적체" to "(?i)qdepth|큐",
-            "데드락" to "(?i)deadlock",
-            "오라클오류" to "\\bORA-\\d+",
-            "처리지연" to "지연",
-            "장기수행" to "(?i)수행중|longtran",
-            "디스크그룹" to "(?i)usable",
-            "오류" to "(?i)\\b(?:severe|error)\\b",
-        )
-
         val STOP_WORDS = setOf(
             "usage", "free", "total", "active", "database", "count", "process", "check", "db", "irs",
             "err", "error", "severe", "warning", "warni", "summury", "summary", "dump", "min", "avg", "max",
@@ -218,4 +197,32 @@ class TagSuggester(
             "mem", "long", "es", "is", "on", "temp", "segment", "file", "details", "resolved",
         )
     }
+}
+
+/**
+ * 카테고리 = 무슨 일(현상). 본문 키워드로 카테고리를 추천하고, 처음 만들 때의 기본 등급을 정한다.
+ * 테이블스페이스는 무시 가능(L), 큐적체는 평소엔 L이되 급증·평소초과 조건으로 H (MonitorPresets).
+ */
+object CategoryHints {
+    data class Hint(val name: String, val regex: Regex, val defaultLevel: Level)
+
+    val ALL: List<Hint> = listOf(
+        Hint("테이블스페이스", Regex("(?i)tablespace|\\w+_TBS\\b|\\bTS_\\w+ USAGE|\\bTS_\\w+ usage"), Level.L),
+        Hint("큐적체", Regex("(?i)qdepth|큐"), Level.L),
+        Hint("프로세스다운", Regex("(?i)\\bdown\\b"), Level.H),
+        Hint("데드락", Regex("(?i)deadlock"), Level.H),
+        Hint("오라클오류", Regex("\\bORA-\\d+"), Level.H),
+        Hint("처리지연", Regex("지연"), Level.M),
+        Hint("장기수행", Regex("(?i)수행중|longtran|long UOW"), Level.M),
+        Hint("디스크그룹", Regex("(?i)usable"), Level.M),
+        Hint("오류", Regex("(?i)\\b(?:severe|error)\\b"), Level.M),
+    )
+
+    /** 본문에 맞는 카테고리 이름 (앞쪽이 더 구체적) */
+    fun suggest(body: String): List<Hint> {
+        val s = Masker.normalize(body)
+        return ALL.filter { it.regex.containsMatchIn(s) }
+    }
+
+    fun defaultLevelFor(name: String): Level? = ALL.firstOrNull { it.name == name.trim() }?.defaultLevel
 }

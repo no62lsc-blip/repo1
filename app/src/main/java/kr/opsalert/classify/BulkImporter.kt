@@ -16,7 +16,6 @@ import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
 import kr.opsalert.data.db.MessageEntity
 import kr.opsalert.data.db.TemplateEntity
-import kr.opsalert.data.db.toRef
 import kr.opsalert.data.repo.SettingsRepository
 import kr.opsalert.sms.IncomingMessage
 import kr.opsalert.sms.MmsReader
@@ -63,6 +62,9 @@ class BulkImporter @Inject constructor(
     private val db: AppDatabase,
     private val settings: SettingsRepository,
     private val tagService: TagService,
+    private val variables: VariableService,
+    private val monitor: MonitorService,
+    private val baselines: BaselineService,
 ) {
     suspend fun prepare(sinceMillis: Long): PreparedImport = withContext(Dispatchers.IO) {
         val senders = settings.currentSenders()
@@ -110,7 +112,7 @@ class BulkImporter @Inject constructor(
                     categoriesCreated++
                     categoryDao.insert(
                         CategoryEntity(name = name, color = CategoryPalette.next(categoryDao.all().size), defaultLevel = n.level),
-                    )
+                    ).also { monitor.onCategoryCreated(it, name) }
                 }
                 newCategoryIds[name] = id
             }
@@ -149,7 +151,7 @@ class BulkImporter @Inject constructor(
             // 3) 메시지 분류·저장
             val templates = templateDao.allEnabled().associateBy { it.id }
             val categories = categoryDao.all().associateBy { it.id }
-            val rules = db.levelRuleDao().all().groupBy { it.categoryId }.mapValues { e -> e.value.map { it.toRef() } }
+            val defsByTemplate = HashMap<Long, List<kr.opsalert.classifier.VarDef>>()
             val byLevel = HashMap<Level, Int>()
             val snap = tagService.snapshot()
             val tagIdsByKey = HashMap<String, Set<Long>>()
@@ -157,7 +159,9 @@ class BulkImporter @Inject constructor(
                 val t = templates[templateOfMessage[i] ?: return@mapIndexedNotNull null] ?: return@mapIndexedNotNull null
                 val category = categories[t.categoryId] ?: categories.getValue(CategoryEntity.UNCLASSIFIED_ID)
                 val tags = snap.tagsFor(m.body, t.id)
-                val d = LevelPolicy.decide(m.body, category, rules[category.id].orEmpty(), t.levelOverride, tags)
+                val d = LevelPolicy.base(category, t.levelOverride)
+                val defs = defsByTemplate[t.id] ?: variables.defsFor(t, category.name, m.body).also { defsByTemplate[t.id] = it }
+                val (vars, targetKey) = variables.values(t, defs, m.body)
                 byLevel[d.level] = (byLevel[d.level] ?: 0) + 1
                 val key = DedupKey.of(m.sender, m.sentAt, m.body)
                 tagIdsByKey[key] = tags.map { it.id }.toSet()
@@ -173,6 +177,9 @@ class BulkImporter @Inject constructor(
                     categoryId = category.id,
                     level = d.level,
                     classifiedBy = d.by,
+                    vars = vars,
+                    targetKey = targetKey,
+                    decisionNote = "가져온 지난 문자: 기본 등급만 표시, 알림 판정 안 함",
                 )
             }
             var stored = 0
@@ -186,7 +193,7 @@ class BulkImporter @Inject constructor(
                 }
             }
             ImportResult(stored, templatesCreated, categoriesCreated, byLevel)
-        }
+        }.also { baselines.recompute() }
     }
 }
 

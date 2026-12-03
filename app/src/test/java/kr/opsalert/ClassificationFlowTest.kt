@@ -8,7 +8,6 @@ import kotlinx.coroutines.runBlocking
 import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.Level
 import kr.opsalert.classifier.MatchKind
-import kr.opsalert.classifier.MatchType
 import kr.opsalert.classifier.TemplateMiner
 import kr.opsalert.classify.BulkImporter
 import kr.opsalert.classify.CategoryChoice
@@ -17,7 +16,6 @@ import kr.opsalert.classify.PreparedImport
 import kr.opsalert.classify.TagService
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.CategoryEntity
-import kr.opsalert.data.db.LevelRuleEntity
 import kr.opsalert.data.db.MessageSource
 import kr.opsalert.data.db.TemplateEntity
 import kr.opsalert.data.repo.MessageRepository
@@ -42,6 +40,7 @@ class ClassificationFlowTest {
     private lateinit var service: ClassificationService
     private lateinit var tagService: TagService
     private lateinit var pipeline: IngestPipeline
+    private lateinit var graph: TestGraph
     private val sender = "15880000"
 
     @Before
@@ -54,9 +53,10 @@ class ClassificationFlowTest {
         settings = SettingsRepository(context)
         settings.currentSenders().forEach { settings.removeSender(it) }
         settings.addSender("1588-0000")
-        tagService = TagService(db)
-        service = ClassificationService(db.templateDao(), db.categoryDao(), db.levelRuleDao(), settings, tagService)
-        pipeline = IngestPipeline(settings, MessageRepository(db.messageDao()), service, tagService)
+        graph = TestGraph(db, settings)
+        tagService = graph.tags
+        service = graph.classifier
+        pipeline = graph.pipeline
     }
 
     @After
@@ -70,8 +70,12 @@ class ClassificationFlowTest {
         val c = db.categoryDao().get(CategoryEntity.UNCLASSIFIED_ID)!!
         assertEquals("미분류", c.name)
         assertTrue(c.isSystem)
-        assertEquals(Level.M, c.defaultLevel)
+        assertEquals(Level.H, c.defaultLevel)
         assertEquals(3, db.levelConfigDao().observeAll().first().size)
+        // ① 전체 대량 발생 조건이 기본으로 들어 있다
+        val burst = db.conditionDao().all().single()
+        assertEquals("전체 대량 발생", burst.condition.name)
+        assertEquals(kr.opsalert.classifier.Tier.ALL, burst.condition.tier)
     }
 
     @Test
@@ -81,16 +85,19 @@ class ClassificationFlowTest {
     }
 
     @Test
-    fun newTypeGoesToUnclassifiedAtLevelMAndRepeatsMatchExactly() = runBlocking {
+    fun newTypeGoesToUnclassifiedAtLevelHAndRepeatsMatchExactly() = runBlocking {
         val first = pipeline.ingest(msg("[W][10:00:00] DBALPHA TS_A USAGE : 90% (FREE:1MB)", 1)) as IngestResult.Stored
         assertEquals(CategoryEntity.UNCLASSIFIED_ID, first.classification.categoryId)
-        assertEquals(Level.M, first.classification.level)
+        assertEquals(Level.H, first.classification.level)
+        assertEquals(kr.opsalert.classifier.AlertState.NOTIFIED, first.judgement.state)
         assertEquals(ClassifiedBy.UNMATCHED, first.classification.classifiedBy)
 
         val second = pipeline.ingest(msg("[W][10:05:00] DBALPHA TS_A USAGE : 95% (FREE:2MB)", 2)) as IngestResult.Stored
         assertEquals(MatchKind.EXACT, second.classification.matchKind)
         assertEquals(first.classification.templateId, second.classification.templateId)
         assertEquals(2L, db.templateDao().allEnabled().single().hitCount)
+        // 미분류도 같은 유형·대상은 묶는다
+        assertEquals(kr.opsalert.classifier.AlertState.GROUPED, second.judgement.state)
     }
 
     @Test
@@ -113,22 +120,30 @@ class ClassificationFlowTest {
     }
 
     @Test
-    fun taggedCategoryUsesDefaultLevelAndLevelRules() = runBlocking {
+    fun categoryDefaultLevelAndConditionsDecideLevel() = runBlocking {
         val cat = db.categoryDao().insert(CategoryEntity(name = "테이블스페이스", color = 0, defaultLevel = Level.L))
         db.templateDao().insert(
             TemplateEntity(sender = sender, pattern = "[W][<TS>] <*> USAGE : <NUM>", categoryId = cat, firstSeen = 0, lastSeen = 0),
         )
-        db.openHelper.writableDatabase.execSQL(
-            "INSERT INTO level_rule (categoryId, matchType, expression, level, priority) VALUES ($cat, '${MatchType.REGEX}', 'USAGE : 9[5-9]', '${Level.H}', 1)",
+        graph.monitor.save(
+            kr.opsalert.classifier.ConditionSpec(
+                0, "95% 이상", tier = kr.opsalert.classifier.Tier.CATEGORY, categoryId = cat, useValue = true,
+                valueRules = listOf(kr.opsalert.classifier.ValueRule("사용률", kr.opsalert.classifier.ValueOp.GE, 95.0)),
+                level = Level.H,
+            ),
         )
 
         val low = pipeline.ingest(msg("[W][10:00:00] DB1 USAGE : 80%", 1)) as IngestResult.Stored
         assertEquals(Level.L, low.classification.level)
         assertEquals(ClassifiedBy.TEMPLATE, low.classification.classifiedBy)
+        assertEquals(kr.opsalert.classifier.AlertState.NONE, low.judgement.state)
 
         val high = pipeline.ingest(msg("[W][10:00:01] DB2 USAGE : 97%", 2)) as IngestResult.Stored
         assertEquals(Level.H, high.classification.level)
-        assertEquals(ClassifiedBy.LEVEL_RULE, high.classification.classifiedBy)
+        assertEquals(ClassifiedBy.CONDITION, high.classification.classifiedBy)
+        val stored = db.messageDao().get(high.messageId)!!
+        assertEquals("DB2", stored.targetKey)
+        assertTrue(stored.decisionNote!!, stored.decisionNote!!.contains("사용률 97 ≥ 95"))
     }
 
     @Test
@@ -158,7 +173,7 @@ class ClassificationFlowTest {
         val down = clusters.indexOfFirst { "Down" in it.pattern }
 
         val prepared = PreparedImport(messages, emptyMap(), clusters, scanned = 5, alreadyStored = 0)
-        val importer = BulkImporter(ApplicationProvider.getApplicationContext(), db, settings, tagService)
+        val importer = graph.importer()
         val result = importer.commit(
             prepared,
             mapOf(
@@ -169,7 +184,8 @@ class ClassificationFlowTest {
         assertEquals(5, result.stored)
         assertEquals(3, result.templatesCreated)
         assertEquals(2, result.categoriesCreated)
-        assertEquals(mapOf(Level.L to 2, Level.H to 2, Level.M to 1), result.byLevel)
+        // 지정하지 않은 단발성 문자는 미분류 = H
+        assertEquals(mapOf(Level.L to 2, Level.H to 3), result.byLevel)
 
         // 다시 커밋해도 중복 저장되지 않는다
         assertEquals(0, importer.commit(prepared, emptyMap()).stored)

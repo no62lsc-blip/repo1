@@ -12,7 +12,9 @@ class TagSuggesterTest {
     @Test
     fun `괄호 안 이름은 서버와 서버군으로 체크된 채 추천`() {
         val s = TagSuggester().suggest("[Web발신]\n[W][10:20:33] (collector01) 로그컬렉터 프로세스 Down: agent10")
-        assertTrue(checked(s).containsAll(listOf("서버:collector01", "서버군:collector*", "현상:프로세스다운")))
+        assertTrue(checked(s).containsAll(listOf("서버:collector01", "서버군:collector*")))
+        // 현상은 태그가 아니라 카테고리 추천
+        assertEquals("프로세스다운", CategoryHints.suggest("[W][10:20:33] (collector01) 프로세스 Down: agent10").first().name)
         // 시각 머리말과 Down 같은 흔한 단어는 태그가 아님
         assertFalse(keys(s).any { it.contains("Down") || it.contains(":W") })
         // 서버군 규칙은 숫자 모양
@@ -29,11 +31,12 @@ class TagSuggesterTest {
         assertFalse(db.preselected)
         val many = TagSuggester(templateFrequency = { if (it == "DBBETA") 3 else 0 }).suggest(body)
         assertTrue(many.first { it.key == TagKey(TagKind.DB, "DBBETA") }.preselected)
-        // 밑줄 이름은 대상, 체크 안 됨. 테이블스페이스 현상은 체크
+        // 밑줄 이름은 대상, 체크 안 됨. 테이블스페이스는 카테고리 추천(L)
         val target = many.first { it.key.kind == TagKind.TARGET }
         assertEquals("TS_ORDER_D01", target.key.name)
         assertFalse(target.preselected)
-        assertTrue("현상:테이블스페이스" in checked(many))
+        assertEquals(Level.L, CategoryHints.suggest(body).first().defaultLevel)
+        assertEquals("테이블스페이스", CategoryHints.suggest(body).first().name)
         assertFalse(keys(many).any { it.endsWith(":USAGE") || it.endsWith(":FREE") })
     }
 
@@ -42,7 +45,6 @@ class TagSuggesterTest {
         val body = "[W][20:30:11] [dbhost01_ Error ] sqlFunc0 ( 3 )"
         val first = TagSuggester().suggest(body)
         assertTrue("서버:dbhost01" in checked(first))
-        assertTrue("현상:오류" in checked(first))
         val again = TagSuggester(rejected = setOf(TagKey(TagKind.HOST, "dbhost01").storageKey)).suggest(body)
         assertFalse("서버:dbhost01" in keys(again))
         assertTrue("서버군:dbhost*" in keys(again))
@@ -57,7 +59,7 @@ class TagSuggesterTest {
         val s = TagSuggester(learned).suggest("[W][23:33:05] DB ERR-dbhost09 ORA-00060: deadlock detected")
         assertEquals("서버군:dbhost*", s.first().key.display)
         assertEquals(7L, s.first().knownTagId)
-        assertTrue(checked(s).containsAll(listOf("현상:오라클오류", "현상:데드락")))
+        assertEquals(listOf("데드락", "오라클오류"), CategoryHints.suggest("ORA-00060: deadlock detected").map { it.name })
         assertFalse("DB:DBALPHA" in keys(s))
     }
 

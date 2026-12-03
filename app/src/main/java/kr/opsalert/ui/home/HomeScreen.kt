@@ -150,7 +150,8 @@ fun HomeScreen(
             }
         }
         Text(
-            "3단계 빌드: 분류·태깅까지 동작합니다. 알람(4단계)은 아직 울리지 않습니다.",
+            "3.5단계 빌드: 관제 조건(알림·억제·발생량·평소값)과 반복 묶기까지 판정합니다. 실제 소리·진동(4단계)은 아직 없습니다. " +
+                "미분류 문자는 항상 H로 판정되므로, 기존 문자 가져오기로 유형을 먼저 분류해 두세요.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

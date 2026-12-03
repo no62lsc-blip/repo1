@@ -106,11 +106,29 @@ fun MessageDetailScreen(
         }
 
         HorizontalDivider()
-        Text("분류 근거", style = MaterialTheme.typography.titleMedium)
-        Text("등급 ${r.level}: ${classifiedByLabel(r.classifiedBy)}")
+        Text("판정", style = MaterialTheme.typography.titleMedium)
+        Text("등급 ${r.level}: ${classifiedByLabel(r.classifiedBy)} · ${r.alertState.label}", color = kr.opsalert.ui.common.alertStateColor(r.alertState))
+        r.decisionNote?.takeIf { it.isNotBlank() }?.let { note ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Text(note, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        val values = kr.opsalert.classifier.VarValues.decode(r.vars, r.targetKey)
+        if (!values.isEmpty) {
+            Text("변수", style = MaterialTheme.typography.labelLarge)
+            Text(
+                (values.texts.map { "${it.key} = ${it.value}" } + values.numbers.map { "${it.key} = ${kr.opsalert.classifier.VarValues.fmt(it.value)}" })
+                    .joinToString(" · ") + (r.targetKey?.let { "  (대상: $it)" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         template?.let { t ->
             Text("유형 (템플릿) · 적중 ${t.hitCount}회", style = MaterialTheme.typography.labelLarge)
-            Text(t.pattern, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            Text(
+                t.varDefs?.let { kr.opsalert.classifier.Variables.display(t.pattern, kr.opsalert.classifier.VarDefCodec.decode(it).orEmpty()) } ?: t.pattern,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (t.levelOverride != null) Text("이 유형은 등급 ${t.levelOverride}로 지정되어 있습니다.", style = MaterialTheme.typography.bodySmall)
         }
         val tags = parseTags(r.tags)
