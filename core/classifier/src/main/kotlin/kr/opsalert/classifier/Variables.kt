@@ -70,16 +70,19 @@ object Variables {
             if (tok == Masker.WILDCARD) {
                 out += VarSlot(i, 0, VarType.TEXT)
             } else {
-                Masker.MASK_IN_TOKEN.findAll(tok).forEachIndexed { occ, m ->
+                slotRegex(tok).findAll(tok).forEachIndexed { occ, m ->
                     when (m.value) {
                         Masker.NUM -> out += VarSlot(i, occ, VarType.NUMBER)
-                        Masker.IP -> out += VarSlot(i, occ, VarType.TEXT)
+                        Masker.IP, Masker.WILDCARD -> out += VarSlot(i, occ, VarType.TEXT)
                     }
                 }
             }
         }
         return out
     }
+
+    /** 부분 변수 토큰이면 <*> 도 자리로 센다. 아니면 예전처럼 마스크만 (기존 slotKey 유지) */
+    private fun slotRegex(tok: String): Regex = if (TokenPattern.isPartial(tok)) TokenPattern.SLOT else Masker.MASK_IN_TOKEN
 
     /** slotKey -> 원래 값. 템플릿과 토큰 수가 다르면 빈 맵. */
     fun extract(pattern: String, body: String): Map<String, String> =
@@ -93,6 +96,8 @@ object Variables {
                 out["$i:0"] = d.raw[i]
             } else if (tok == d.tokens[i]) {
                 d.values[i].forEachIndexed { occ, (_, v) -> out["$i:$occ"] = v }
+            } else if (TokenPattern.isPartial(tok) && TokenPattern.matches(tok, d.tokens[i])) {
+                TokenPattern.slotValues(tok, d.raw[i])?.forEachIndexed { occ, v -> out["$i:$occ"] = v }
             }
         }
         return out
@@ -108,7 +113,7 @@ object Variables {
         val d = Masker.maskDetailed(body)
         // 유사 일치로 들어와 고정 단어가 다른 자리(DUIP1 대신 DEID2)는 다른 대상으로 본다
         val diffs = if (tokens.size == d.tokens.size) {
-            tokens.indices.filter { i -> tokens[i] != Masker.WILDCARD && tokens[i] != d.tokens[i] }.map { d.raw[it] }
+            tokens.indices.filter { i -> !TokenPattern.matches(tokens[i], d.tokens[i]) }.map { d.raw[it] }
         } else {
             emptyList()
         }
@@ -137,7 +142,7 @@ object Variables {
                 byKey["$i:0"]?.let { "{${it.code}}" } ?: tok
             } else {
                 var occ = -1
-                Masker.MASK_IN_TOKEN.replace(tok) { m ->
+                slotRegex(tok).replace(tok) { m ->
                     occ++
                     byKey["$i:$occ"]?.let { "{${it.code}}" } ?: m.value
                 }
@@ -191,6 +196,7 @@ object Variables {
             unit == "초" || after.startsWith("초") -> return "수행시간"
             unit == "분" || after.startsWith("분") -> return if ("지연" in body) "지연분" else "분"
             unit == "대" || after.startsWith("대") -> return "대수"
+            unit == "시" || (after.startsWith("시") && !after.startsWith("시간")) -> return "시각"
         }
         near.forEachIndexed { i, w ->
             when {
@@ -202,11 +208,29 @@ object Variables {
                     return if ("fs" in w || near.getOrNull(i + 1)?.contains("fs") == true) "FS사용률" else "사용률"
             }
         }
+        keyBefore(tokens, s, inside)?.let { return it }
         return when {
             unit == "%" || after.startsWith("%") -> "사용률"
             unit == "건" || after.startsWith("건") -> "건수"
             else -> null
         }
+    }
+
+    /** key=value, key: value 모양이면 key 를 이름으로 (host_time = 0.0131 -> host_time) */
+    private fun keyBefore(tokens: List<String>, s: VarSlot, inside: String): String? {
+        val sep = Regex("[=:]\\s*$")
+        if (sep.containsMatchIn(inside)) {
+            val k = inside.replace(sep, "").takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '.' }
+            if (k.any { it.isLetter() }) return k
+        }
+        val prev = tokens.getOrNull(s.tokenIndex - 1) ?: return null
+        val key = when {
+            prev == "=" || prev == ":" -> tokens.getOrNull(s.tokenIndex - 2)
+            prev.endsWith("=") || prev.endsWith(":") -> prev.dropLast(1)
+            else -> null
+        } ?: return null
+        val k = key.trim { !(it.isLetterOrDigit() || it == '_') }
+        return k.takeIf { it.isNotEmpty() && it.any { c -> c.isLetter() } && !Masker.MASK_IN_TOKEN.containsMatchIn(it) && it != Masker.WILDCARD }
     }
 
     /** 대상 구분으로 쓸 만한 글자 값: 영문·숫자 이름 (괄호 같은 기호로 시작하지 않음) */
@@ -218,6 +242,7 @@ object Variables {
 
     private fun textName(value: String): String = when {
         !IDENT.matches(value) -> "글자"
+        value.all { it.isDigit() } -> "번호"
         TagSuggester.HOST_LIKE.matches(value) && value.any { it.isLowerCase() } -> "서버"
         TagSuggester.DB_LIKE.matches(value) -> "대상"
         else -> "대상"

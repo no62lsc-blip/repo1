@@ -104,7 +104,8 @@ class ScreensRenderTest {
     /** Room 백그라운드 스레드 결과가 메인 스레드로 돌아올 시간을 준다 */
     private fun settle() {
         repeat(40) {
-            shadowOf(Looper.getMainLooper()).idle()
+            // 화면 모델의 짧은 지연(delay)도 지나가도록 시계를 앞으로
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
             Thread.sleep(15)
         }
         if (compose.mainClock.autoAdvance) compose.waitForIdle() else compose.mainClock.advanceTimeBy(1_000)
@@ -124,7 +125,7 @@ class ScreensRenderTest {
 
     @Test
     fun taggingFlowThroughScreens() {
-        val vm = TaggingViewModel(SavedStateHandle(mapOf("id" to templateId)), db, tagging)
+        val vm = TaggingViewModel(SavedStateHandle(mapOf("id" to templateId)), db, tagging, graph.monitor)
         var done = false
         compose.setContent { OpsAlertTheme { TaggingScreen(onDone = { done = true }, viewModel = vm) } }
         settle()
@@ -132,9 +133,19 @@ class ScreensRenderTest {
         assertTrue(exists("3. 변수"))
         assertTrue(exists("{N1}", substring = true))
         shot("1_tagging")
-        compose.onNodeWithText("DUIP1").performScrollTo().performClick()
+        // 서버 번호만 바뀌는 단어는 조각 변수로 묶여 있다
+        assertTrue(vm.state.value!!.pattern, "[rnexia<*>]" in vm.state.value!!.pattern)
+        // 변수 통계가 바로 보인다 (큐길이: 최근 6000, 직전 5000)
+        assertTrue(exists("직전 5000", substring = true))
+        // 여러 조각 단어(DUIP1)는 누르면 조각 고르기 창이 열린다. 창 조작 대신 같은 결과를 바로 넣는다
+        val i = vm.state.value!!.tokens.indexOf("DUIP1")
+        vm.setToken(i, kr.opsalert.classifier.Masker.WILDCARD)
         settle()
         assertTrue(exists("<*> DUIP1"))
+        // 변수 관제 설정: 추천 임계치 한 번 누르기
+        vm.setVarCondition("큐길이", kr.opsalert.classify.VarCondition(kr.opsalert.classifier.ValueOp.PREV_RATIO, 2.0))
+        settle()
+        shot("2_tagging_vars")
         // 저장 (대화상자 안 조작은 Robolectric에서 대화상자 창이 idle 되지 않아 여기서는 하지 않는다)
         compose.onNodeWithText("저장").performScrollTo().performClick()
         settle()
@@ -146,6 +157,37 @@ class ScreensRenderTest {
             assertTrue(names.toString(), names.containsAll(listOf("서버:rnexia02", "서버군:rnexia*")))
             assertTrue(t.varDefs.orEmpty(), "큐길이" in t.varDefs.orEmpty())
         }
+    }
+
+    @Test
+    fun dashboardScreen() {
+        compose.setContent {
+            OpsAlertTheme {
+                kr.opsalert.ui.dashboard.DashboardScreen(onOpenCategory = {}, viewModel = kr.opsalert.ui.dashboard.DashboardViewModel(db))
+            }
+        }
+        settle()
+        assertTrue(exists("받은 문자"))
+        assertTrue(exists("시간대별 비중", substring = true))
+        shot("8_dashboard")
+    }
+
+    @Test
+    fun blackoutScreen() {
+        runBlocking {
+            val svc = kr.opsalert.classify.BlackoutService(db)
+            svc.startNow("작업 100분", 100, emptySet(), true)
+            svc.save(kr.opsalert.data.db.BlackoutEntity(name = "새벽", startMinute = 0, endMinute = 360))
+        }
+        compose.setContent {
+            OpsAlertTheme {
+                kr.opsalert.ui.blackout.BlackoutScreen(kr.opsalert.ui.blackout.BlackoutViewModel(db, kr.opsalert.classify.BlackoutService(db)))
+            }
+        }
+        settle()
+        assertTrue(exists("지금 켜짐"))
+        assertTrue(exists("새벽"))
+        shot("9_blackout")
     }
 
     @Test

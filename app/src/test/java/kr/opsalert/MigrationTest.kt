@@ -72,7 +72,7 @@ class MigrationTest {
         val queue = db.conditionDao().all().first { it.condition.name == "큐 급증" }
         assertEquals(2L, queue.condition.categoryId)
         assertEquals(listOf(ValueOp.BASELINE, ValueOp.PREV_RATIO), queue.values.sortedBy { it.position }.map { it.op })
-        assertEquals(3, db.openHelper.readableDatabase.version)
+        assertEquals(4, db.openHelper.readableDatabase.version)
         db.close()
     }
 
@@ -121,6 +121,31 @@ class MigrationTest {
         assertEquals(CondKind.ALERT, conds.getValue("전체 대량 발생").condition.kind)
         assertEquals(5, conds.size)
         assertEquals(Level.H, db.categoryDao().get(1)!!.defaultLevel)
+        db.close()
+    }
+
+    @Test
+    fun version3UpgradesTo4WithBlackoutsAndBaselineColumns() = runBlocking {
+        create("migration-v3.db", 3) { v3 ->
+            v3.execSQL("INSERT INTO category (id, name, color, defaultLevel, isSystem) VALUES (1, '미분류', 0, 'H', 1)")
+            v3.execSQL("INSERT INTO category (id, name, color, defaultLevel, isSystem) VALUES (2, '큐', 0, 'M', 0)")
+            v3.execSQL(
+                "INSERT INTO condition (id, name, kind, tier, categoryId, tagIds, days, useValue, valueMatch, volumeMode, volumeMinutes, volumeCount, combine, level, allowH, suppressVolume, enabled, createdAt) " +
+                    "VALUES (1, '반복', 'ALERT', 'CATEGORY', 2, '', 127, 0, 'OR', 'COUNT', 10, 3, 'OR', 'M', 1, 0, 1, 0)",
+            )
+            v3.execSQL("INSERT INTO baseline (categoryId, varName, targetKey, count, p50, p90, p95, p99, computedAt, mode, manual) VALUES (2, '큐길이', 'Q1', 30, 1, 2, 3, 4, 0, 'FROZEN', NULL)")
+        }
+        val db = open("migration-v3.db")
+        assertEquals(4, db.openHelper.readableDatabase.version)
+        val c = db.conditionDao().all().single()
+        assertEquals(false, c.condition.volumePerTarget)
+        val b = db.baselineDao().all().single()
+        assertEquals(3.0, b.p95!!, 0.0)
+        assertNull(b.p5)
+        assertEquals(kr.opsalert.data.db.BaselineMode.FROZEN, b.mode)
+        assertTrue(db.blackoutDao().all().isEmpty())
+        db.blackoutDao().insert(kr.opsalert.data.db.BlackoutEntity(name = "새벽", startMinute = 0, endMinute = 360, categoryIds = "2"))
+        assertEquals("새벽", db.blackoutDao().all().single().name)
         db.close()
     }
 }

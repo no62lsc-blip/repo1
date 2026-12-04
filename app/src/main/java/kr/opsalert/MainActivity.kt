@@ -9,6 +9,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.DateRange
+import kr.opsalert.ui.blackout.BlackoutScreen
+import kr.opsalert.ui.dashboard.DashboardScreen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
@@ -52,6 +55,7 @@ import javax.inject.Inject
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     Home("home", "홈", Icons.Default.Home),
     Messages("messages", "메시지", Icons.AutoMirrored.Filled.List),
+    Dashboard("dashboard", "현황", Icons.Default.DateRange),
     Unclassified("unclassified", "미분류", Icons.Default.Info),
     Settings("settings", "설정", Icons.Default.Settings),
 }
@@ -64,6 +68,7 @@ private object Routes {
     const val CATEGORY = "category/{id}"
     const val TAGS = "tags"
     const val CONDITIONS = "conditions"
+    const val BLACKOUT = "blackout"
     const val CONDITION = "condition/{id}?categoryId={categoryId}"
 
     fun condition(id: Long, categoryId: Long = 0) = "condition/$id?categoryId=$categoryId"
@@ -80,6 +85,7 @@ private object Routes {
         TAGS to "태그 관리",
         CONDITIONS to "관제 조건",
         CONDITION to "조건 편집",
+        BLACKOUT to "블랙아웃 일정",
     )
 }
 
@@ -155,11 +161,16 @@ class MainActivity : ComponentActivity() {
                                 onOpenSettings = { goTo(Tab.Settings) },
                                 onOpenImport = { nav.navigate(Routes.IMPORT) },
                                 onOpenUnclassified = { goTo(Tab.Unclassified) },
+                                onOpenBlackout = { nav.navigate(Routes.BLACKOUT) },
                             )
                         }
                         composable(Tab.Messages.route) {
                             MessagesScreen(onOpenMessage = { nav.navigate(Routes.message(it)) })
                         }
+                        composable(Tab.Dashboard.route) {
+                            DashboardScreen(onOpenCategory = { nav.navigate(Routes.category(it)) })
+                        }
+                        composable(Routes.BLACKOUT) { BlackoutScreen() }
                         composable(Tab.Unclassified.route) {
                             UnclassifiedScreen(onOpenTemplate = { nav.navigate(Routes.template(it)) })
                         }
@@ -169,6 +180,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenCategories = { nav.navigate(Routes.CATEGORIES) },
                                 onOpenTags = { nav.navigate(Routes.TAGS) },
                                 onOpenConditions = { nav.navigate(Routes.CONDITIONS) },
+                                onOpenBlackout = { nav.navigate(Routes.BLACKOUT) },
                             )
                         }
                         composable(Routes.IMPORT) {

@@ -25,6 +25,16 @@ enum class ValueOp(val label: String) {
     BASELINE("평소 상위"),
     KEYWORD("단어 포함"),
     REGEX("정규식"),
+    /** 직전 값의 number 배 이하로 떨어짐 (급감) */
+    PREV_DROP("직전 대비 급감"),
+    /** 평소 하위 percentile 미만 (percentile = 5 -> p5 미만) */
+    BASELINE_LOW("평소 하위"),
+    /** 평소 평균의 number 배 이상 */
+    MEAN_RATIO("평균 대비 배"),
+    /** 글자 변수 값이 text(줄마다 하나) 중 하나 */
+    TEXT_IN("값이 다음 중"),
+    /** 글자 변수 값이 text 목록에 없음 (처음 보는 값) */
+    TEXT_NOT_IN("값이 다음 외"),
 }
 
 enum class VolumeMode { COUNT, CONTINUOUS }
@@ -108,17 +118,45 @@ data class ValueRule(
         ValueOp.BASELINE -> "$varName 평소 p$percentile 초과" + (number?.let { " (학습 중엔 ≥ ${num(it)})" } ?: "")
         ValueOp.KEYWORD -> "'${text.orEmpty()}' 포함"
         ValueOp.REGEX -> "/${text.orEmpty()}/"
+        ValueOp.PREV_DROP -> "$varName 직전 대비 ${num(number)}배 이하로↓"
+        ValueOp.BASELINE_LOW -> "$varName 평소 p$percentile 미만" + (number?.let { " (학습 중엔 ≤ ${num(it)})" } ?: "")
+        ValueOp.MEAN_RATIO -> "$varName 평균의 ${num(number)}배↑"
+        ValueOp.TEXT_IN -> "$varName ∈ {${textList.joinToString(", ")}}"
+        ValueOp.TEXT_NOT_IN -> "$varName ∉ {${textList.joinToString(", ")}}"
     }
+
+    /** TEXT_IN/TEXT_NOT_IN 의 값 목록 */
+    val textList: List<String> get() = text.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
 
     private fun num(v: Double?) = v?.let { VarValues.fmt(it) } ?: "?"
 }
 
 /** 발생량 조건: N분 안에 M건 / N분 이상 계속 */
-data class VolumeRule(val mode: VolumeMode, val minutes: Int, val count: Int = 0) {
-    fun describe(): String = when (mode) {
+/** perTarget = 같은 대상(대상 구분 값)끼리만 센다: "같은 서버에서 반복" */
+data class VolumeRule(val mode: VolumeMode, val minutes: Int, val count: Int = 0, val perTarget: Boolean = false) {
+    fun describe(): String = (if (perTarget) "같은 대상 " else "") + when (mode) {
         VolumeMode.COUNT -> "${minutes}분 안에 ${count}건 이상"
         VolumeMode.CONTINUOUS -> "${minutes}분 이상 계속"
     }
+}
+
+/**
+ * 블랙아웃(알림 끄기) 일정. 시간 안에 들어온 대상 카테고리 문자는 울리지 않고 "억제"로 남긴다.
+ * categoryIds 가 비면 모든 카테고리(미분류 포함). muteH = H도 끈다 (작업 시간처럼 전부 끌 때).
+ */
+data class BlackoutSpec(
+    val id: Long,
+    val name: String,
+    val time: TimeSpec,
+    val categoryIds: Set<Long> = emptySet(),
+    val muteH: Boolean = false,
+    val enabled: Boolean = true,
+) {
+    fun covers(categoryId: Long, at: Long, zone: ZoneId): Boolean =
+        enabled && (categoryIds.isEmpty() || categoryId in categoryIds) && time.active(at, zone)
+
+    /** 지금 이후에도 다시 켜질 일이 있는지 (기한이 지난 일회성 일정은 끝난 것) */
+    fun expired(now: Long): Boolean = time.until != null && now > time.until
 }
 
 /**
@@ -181,7 +219,19 @@ data class BaselineStat(
     val p99: Double?,
     /** 사용자가 직접 넣은 기준값. 있으면 백분위 대신 쓴다 */
     val manual: Double? = null,
+    val p5: Double? = null,
+    val p10: Double? = null,
+    val mean: Double? = null,
+    val min: Double? = null,
+    val max: Double? = null,
 ) {
+    /** 평소 하위 경계 (급감·저하 판정) */
+    fun lowThreshold(percentile: Int): Double? {
+        if (manual != null) return manual
+        if (count < MIN_SAMPLES) return null
+        return if (percentile <= 5) p5 else p10
+    }
+
     val ready: Boolean get() = manual != null || count >= MIN_SAMPLES
 
     fun threshold(percentile: Int): Double? {
@@ -207,7 +257,11 @@ data class BaselineStat(
                 val hi = minOf(lo + 1, s.size - 1)
                 return s[lo] + (s[hi] - s[lo]) * (pos - lo)
             }
-            return BaselineStat(s.size, p(0.5), p(0.9), p(0.95), p(0.99))
+            return BaselineStat(
+                s.size, p(0.5), p(0.9), p(0.95), p(0.99),
+                p5 = p(0.05), p10 = p(0.1), mean = if (s.isEmpty()) null else s.average(),
+                min = s.firstOrNull(), max = s.lastOrNull(),
+            )
         }
     }
 }
@@ -270,7 +324,9 @@ class MonitorEngine(
     conditions: List<ConditionSpec>,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val unclassifiedCategoryId: Long = 1L,
+    blackouts: List<BlackoutSpec> = emptyList(),
 ) {
+    private val blackouts = blackouts.filter { it.enabled }
     private val active = conditions.filter { it.enabled }
     private val regexCache = HashMap<String, Regex?>()
 
@@ -321,7 +377,17 @@ class MonitorEngine(
                 usedSuppressors += "${by.name} (${by.tier.label}, ${by.time.describe()})"
             }
         }
-        val effective = kept
+        // 블랙아웃: 시간 안의 대상 카테고리는 단계와 상관없이 끈다 (H는 muteH 일 때만)
+        val effective = ArrayList<Hit>()
+        val blackout = blackouts.firstOrNull { it.covers(m.categoryId, m.at, zone) }
+        for (h in kept) {
+            if (blackout != null && h.level > Level.L && (h.level < Level.H || blackout.muteH)) {
+                suppressed += h
+                usedSuppressors += "블랙아웃 ${blackout.name} (${blackout.time.describe()})"
+            } else {
+                effective += h
+            }
+        }
         val loud = effective.filter { it.level > Level.L }
         if (loud.isEmpty()) {
             return Evaluation(Level.L, null, effective, suppressed, usedSuppressors.toList(), warnings, null, null, false)
@@ -329,8 +395,9 @@ class MonitorEngine(
         val level = loud.maxOf { it.level }
         val tier = loud.minByOrNull { it.tier.rank }!!.tier
         val lead = loud.filter { it.level == level }.minByOrNull { it.tier.rank }!!
+        val perTargetVolume = active.firstOrNull { it.id == lead.conditionId }?.volume?.perTarget == true
         val key = when {
-            lead.byVolume && lead.conditionId != null -> "cond:${lead.conditionId}"
+            lead.byVolume && lead.conditionId != null && !perTargetVolume -> "cond:${lead.conditionId}"
             else -> "tpl:${m.templateId ?: 0}|${m.targetKey}"
         }
         val value = lead.value ?: m.values.numbers.values.firstOrNull()
@@ -410,10 +477,7 @@ class MonitorEngine(
             }
             ValueOp.PREV_RATIO -> {
                 if (x == null || r.number == null) return no()
-                val prev = recent()
-                    .filter { it.at >= m.at - PREV_WINDOW && it.id != m.id && it.categoryId == m.categoryId && it.targetKey == m.targetKey }
-                    .maxByOrNull { it.at }
-                    ?.values?.numbers?.get(r.varName)
+                val prev = previous(r.varName, m, recent)
                 if (prev != null && prev > 0 && x >= prev * r.number) {
                     ValueResult(true, "${r.varName} ${f(prev)} → ${f(x)} (${"%.1f".format(x / prev)}배)", x, null)
                 } else {
@@ -437,6 +501,49 @@ class MonitorEngine(
                     else -> no("평소값 학습 중 (${stat?.count ?: 0}건), 고정값이 없어 판정 안 함")
                 }
             }
+            ValueOp.PREV_DROP -> {
+                if (x == null || r.number == null) return no()
+                val prev = previous(r.varName, m, recent) ?: return no()
+                if (prev > 0 && x <= prev * r.number) {
+                    ValueResult(true, "${r.varName} ${f(prev)} → ${f(x)} (${"%.2f".format(x / prev)}배로 감소)", x, null)
+                } else {
+                    no()
+                }
+            }
+            ValueOp.BASELINE_LOW -> {
+                if (x == null) return no()
+                val stat = history.baseline(m.categoryId, r.varName, m.targetKey)
+                val th = stat?.lowThreshold(r.percentile)
+                when {
+                    th != null -> if (x < th) {
+                        ValueResult(true, "${r.varName} ${f(x)} < 평소 p${r.percentile} ${f(th)}", x, null)
+                    } else {
+                        no()
+                    }
+                    r.number != null -> {
+                        val w = "평소값 학습 중 (${stat?.count ?: 0}건), 고정값 ${f(r.number)} 사용"
+                        if (x <= r.number) ValueResult(true, "${r.varName} ${f(x)} ≤ ${f(r.number)} (학습 중)", x, w) else no(w)
+                    }
+                    else -> no("평소값 학습 중 (${stat?.count ?: 0}건), 고정값이 없어 판정 안 함")
+                }
+            }
+            ValueOp.MEAN_RATIO -> {
+                if (x == null || r.number == null) return no()
+                val stat = history.baseline(m.categoryId, r.varName, m.targetKey)
+                val mean = stat?.mean?.takeIf { stat.count >= BaselineStat.MIN_SAMPLES }
+                    ?: return no("평소값 학습 중 (${stat?.count ?: 0}건)")
+                if (mean > 0 && x >= mean * r.number) {
+                    ValueResult(true, "${r.varName} ${f(x)} ≥ 평균 ${f(mean)}×${f(r.number)}", x, null)
+                } else {
+                    no()
+                }
+            }
+            ValueOp.TEXT_IN, ValueOp.TEXT_NOT_IN -> {
+                val t = m.values.texts[r.varName] ?: return no()
+                val listed = r.textList.any { it.equals(t, ignoreCase = true) }
+                val ok = if (r.op == ValueOp.TEXT_IN) listed else !listed
+                if (ok) ValueResult(true, "${r.varName} = $t" + if (r.op == ValueOp.TEXT_NOT_IN) " (목록에 없는 값)" else "", null, null) else no()
+            }
             ValueOp.KEYWORD -> {
                 val t = r.text.orEmpty()
                 if (t.isNotEmpty() && m.body.contains(t, ignoreCase = true)) ValueResult(true, "'$t' 포함", null, null) else no()
@@ -454,17 +561,26 @@ class MonitorEngine(
 
     private fun no(warning: String? = null) = ValueResult(false, "", null, warning)
 
+    /** 같은 대상의 15분 안 직전 값 */
+    private fun previous(varName: String, m: MsgFacts, recent: () -> List<MsgFacts>): Double? = recent()
+        .filter { it.at >= m.at - PREV_WINDOW && it.id != m.id && it.categoryId == m.categoryId && it.targetKey == m.targetKey && it.values.numbers.containsKey(varName) }
+        .maxByOrNull { it.at }
+        ?.values?.numbers?.get(varName)
+
+    private fun sameTarget(v: VolumeRule, a: MsgFacts, m: MsgFacts) =
+        !v.perTarget || (a.categoryId == m.categoryId && a.targetKey == m.targetKey)
+
     /** (발동 여부, 이유) */
     private fun volume(c: ConditionSpec, v: VolumeRule, m: MsgFacts, recent: List<MsgFacts>): Pair<Boolean, String> {
         val window = v.minutes * MINUTE
         return when (v.mode) {
             VolumeMode.COUNT -> {
-                val n = 1 + recent.count { it.at > m.at - window && it.at <= m.at && it.id != m.id && inScope(c, it) }
+                val n = 1 + recent.count { it.at > m.at - window && it.at <= m.at && it.id != m.id && inScope(c, it) && sameTarget(v, it, m) }
                 (n >= v.count) to "${v.minutes}분 안에 ${n}건"
             }
             VolumeMode.CONTINUOUS -> {
                 var cursor = m.at
-                for (f in recent.filter { it.id != m.id && it.at <= m.at && inScope(c, it) }.sortedByDescending { it.at }) {
+                for (f in recent.filter { it.id != m.id && it.at <= m.at && inScope(c, it) && sameTarget(v, it, m) }.sortedByDescending { it.at }) {
                     if (cursor - f.at > CONTINUOUS_GAP) break
                     cursor = f.at
                 }

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kr.opsalert.classifier.Masker
+import kr.opsalert.classifier.TokenPattern
 import kr.opsalert.classify.CategoryChoice
 import kr.opsalert.ui.common.CategoryDialog
 import kr.opsalert.ui.common.CategoryLabel
@@ -65,6 +66,7 @@ fun TaggingScreen(
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     var categoryDialog by remember { mutableStateOf(false) }
     var customInput by remember { mutableStateOf("") }
+    var segmentFor by remember { mutableStateOf<Int?>(null) }
 
     val s = state ?: run {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -86,22 +88,31 @@ fun TaggingScreen(
         HorizontalDivider()
         Text("1. 바뀌는 부분 지정", style = MaterialTheme.typography.titleMedium)
         Text(
-            "서버 이름처럼 문자마다 바뀌는 단어를 누르면 <*>(아무 값)로 바뀝니다. 다시 누르면 되돌립니다. 날짜·숫자는 이미 자동으로 처리됩니다.",
+            "문자마다 바뀌는 단어를 누르세요. 여러 조각으로 된 단어(saab03LongTran)는 바뀌는 조각만 고를 수 있습니다. 날짜·숫자는 이미 자동으로 처리됩니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
             s.tokens.forEachIndexed { i, tok ->
                 val wild = tok == Masker.WILDCARD
-                val masked = tok.startsWith("<") && tok.endsWith(">") && !wild
-                val hint = s.exampleTokens?.get(i)?.takeIf { wild && it != tok }
+                val partial = TokenPattern.isPartial(tok)
+                val masked = Masker.MASK_IN_TOKEN.matches(tok)
+                val example = s.exampleTokens?.get(i)
+                val hint = example?.takeIf { (wild || partial) && it != tok }
+                // 조각으로 나눌 수 있는 단어는 조각 고르기 창을 연다
+                val base = if (wild || partial) example ?: tok else tok
+                val splittable = TokenPattern.segments(base).count { !Masker.MASK_IN_TOKEN.matches(it) } >= 2
                 FilterChip(
-                    selected = wild,
-                    onClick = { viewModel.toggleToken(i) },
+                    selected = wild || partial,
+                    onClick = { if (splittable) segmentFor = i else viewModel.toggleToken(i) },
                     enabled = !masked,
                     label = {
                         Text(
-                            if (hint != null) "<*> $hint" else tok,
+                            when {
+                                partial && hint != null -> "$tok  ($hint)"
+                                hint != null -> "<*> $hint"
+                                else -> tok
+                            },
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -122,6 +133,17 @@ fun TaggingScreen(
                 Checkbox(checked = s.moveMatching, onCheckedChange = viewModel::setMoveMatching)
                 Text("맞는 문자도 이 유형으로 옮기기")
             }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.inferParts() }) { Text("바뀌는 조각 자동 추정") }
+            if (s.inferred > 0) Text("${s.inferred}개 단어를 다듬었습니다", style = MaterialTheme.typography.bodySmall)
+        }
+        if (s.mismatch > 0) {
+            Text(
+                "이 유형 문자 중 ${s.mismatch}건이 지금 형식에 맞지 않습니다. 저장하면 그 문자들은 다음 판정 때 다른 유형으로 갈 수 있습니다.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (s.tooBroad) {
             Text(
@@ -188,6 +210,8 @@ fun TaggingScreen(
                 VarRow(
                     def = d,
                     example = examples[d.slotKey],
+                    summary = s.varStats[d.slotKey],
+                    preview = s.varPreviews[d.name],
                     condition = s.varConditions[d.name],
                     canCondition = s.category != null,
                     onRename = { viewModel.renameVar(d.slotKey, it) },
@@ -261,6 +285,19 @@ fun TaggingScreen(
         ) { Text(if (s.saving) "저장 중…" else "저장") }
     }
 
+    segmentFor?.let { i ->
+        val tok = s.tokens[i]
+        val example = s.exampleTokens?.get(i)
+        val base = if (tok == Masker.WILDCARD || TokenPattern.isPartial(tok)) example ?: tok else tok
+        SegmentDialog(
+            base = base,
+            current = tok,
+            original = s.original[i].takeIf { it != Masker.WILDCARD } ?: example ?: tok,
+            onPick = { viewModel.setToken(i, it); segmentFor = null },
+            onDismiss = { segmentFor = null },
+        )
+    }
+
     if (categoryDialog) {
         CategoryDialog(
             categories = categories,
@@ -274,11 +311,12 @@ fun TaggingScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VarRow(
     def: VarDef,
     example: String?,
+    summary: kr.opsalert.classify.VarSummary?,
+    preview: String?,
     condition: VarCondition?,
     canCondition: Boolean,
     onRename: (String) -> Unit,
@@ -286,7 +324,7 @@ private fun VarRow(
     onCondition: (VarCondition) -> Unit,
 ) {
     androidx.compose.material3.OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("{${def.code}}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelLarge)
                 OutlinedTextField(def.name, onRename, Modifier.weight(1f), label = { Text("이름") }, singleLine = true)
@@ -296,48 +334,20 @@ private fun VarRow(
                 Checkbox(checked = def.isKey, onCheckedChange = { onToggleKey() })
                 Text("대상 구분", style = MaterialTheme.typography.labelMedium)
             }
-            if (def.type == VarType.NUMBER && canCondition) {
-                val c = condition ?: VarCondition(null)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf<Pair<ValueOp?, String>>(
-                        null to "조건 없음", ValueOp.GE to "≥ 고정값", ValueOp.LE to "≤ 고정값",
-                        ValueOp.PREV_RATIO to "직전 대비 N배", ValueOp.BASELINE to "평소 대비",
-                    ).forEach { (op, label) ->
-                        FilterChip(selected = c.op == op, onClick = {
-                            onCondition(
-                                c.copy(
-                                    op = op,
-                                    number = c.number ?: when (op) {
-                                        ValueOp.PREV_RATIO -> 2.0
-                                        else -> null
-                                    },
-                                ),
-                            )
-                        }, label = { Text(label) })
-                    }
-                }
-                when (c.op) {
-                    null -> Unit
-                    ValueOp.BASELINE -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(90, 95, 99).forEach { p ->
-                            FilterChip(selected = c.percentile == p, onClick = { onCondition(c.copy(percentile = p)) }, label = { Text("상위 ${100 - p}%") })
-                        }
-                    }
-                    else -> {
-                        var text by remember(def.slotKey, c.op) { mutableStateOf(c.number?.let { VarValues.fmt(it) }.orEmpty()) }
-                        OutlinedTextField(
-                            text,
-                            { v ->
-                                text = v
-                                onCondition(c.copy(number = v.replace(",", "").toDoubleOrNull()))
-                            },
-                            label = { Text(if (c.op == ValueOp.PREV_RATIO) "배 (15분 안 직전 값 대비)" else "값") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
-                        )
-                    }
-                }
-                if (c.op != null) LevelSelector(c.level) { onCondition(c.copy(level = it)) }
+            // 지난 값 요약: 임계치를 정할 때 바로 본다
+            summary?.number?.let { NumberStatsView(it, showTargets = true) }
+            summary?.text?.takeIf { it.counts.isNotEmpty() }?.let { t ->
+                Text(
+                    "나온 값 ${t.counts.size}가지: " + t.counts.take(6).joinToString(", ") { "${it.first}(${it.second})" } +
+                        if (t.counts.size > 6) " …" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (canCondition) {
+                HorizontalDivider()
+                VarConditionEditor(def.name, def.type == VarType.NUMBER, summary, condition, preview, onCondition)
+            } else {
+                Text("카테고리를 정하면 이 변수에 관제 조건을 걸 수 있습니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

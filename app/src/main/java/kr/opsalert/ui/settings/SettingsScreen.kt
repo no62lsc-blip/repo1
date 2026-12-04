@@ -92,6 +92,7 @@ fun SettingsScreen(
     onOpenCategories: () -> Unit,
     onOpenTags: () -> Unit,
     onOpenConditions: () -> Unit = {},
+    onOpenBlackout: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val senders by viewModel.senders.collectAsStateWithLifecycle()
@@ -162,6 +163,7 @@ fun SettingsScreen(
         HorizontalDivider()
         Text("관제", style = MaterialTheme.typography.titleLarge)
         Button(onClick = onOpenConditions) { Text("관제 조건 (알림·억제)") }
+        OutlinedButton(onClick = onOpenBlackout) { Text("블랙아웃 일정 (알림 끄기)") }
         val monitor by viewModel.monitor.collectAsStateWithLifecycle()
         MinuteStepper("반복 묶기: 같은 유형·대상이 이 시간 안에 다시 오면 같은 사건", monitor.groupWindowMin, 30) {
             viewModel.setMonitor(monitor.copy(groupWindowMin = it))

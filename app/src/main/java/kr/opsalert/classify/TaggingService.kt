@@ -7,6 +7,7 @@ import kr.opsalert.classifier.CategoryHints
 import kr.opsalert.classifier.ConditionSpec
 import kr.opsalert.classifier.Tier
 import kr.opsalert.classifier.ValueOp
+import kr.opsalert.classifier.VolumeRule
 import kr.opsalert.classifier.ValueRule
 import kr.opsalert.classifier.VarDef
 import kr.opsalert.classifier.VarDefCodec
@@ -67,7 +68,21 @@ data class VarCondition(
     val number: Double? = null,
     val percentile: Int = 95,
     val level: Level = Level.H,
+    /** TEXT_IN / TEXT_NOT_IN 값 목록 (줄마다 하나) */
+    val text: String? = null,
+    /** 반복 발생 (같은 대상 N분 안에 M회) */
+    val repeat: VolumeRule? = null,
 ) {
+    val active: Boolean get() = op != null || repeat != null
+
+    fun rule(name: String): ValueRule? = op?.let { ValueRule(name, it, number, text, percentile) }
+
+    fun spec(name: String, categoryId: Long?, id: Long = 0, enabled: Boolean = true) = ConditionSpec(
+        id = id, name = conditionName(name), tier = Tier.CATEGORY, categoryId = categoryId,
+        useValue = op != null, valueRules = listOfNotNull(rule(name)),
+        volume = repeat, combine = kr.opsalert.classifier.Combine.OR, level = level, enabled = enabled,
+    )
+
     companion object {
         fun conditionName(varName: String) = "$varName 조건"
     }
@@ -113,10 +128,16 @@ class TaggingService @Inject constructor(
         if (categoryId == CategoryEntity.UNCLASSIFIED_ID) return emptyMap()
         return names.mapNotNull { n ->
             val c = db.conditionDao().findNamed(categoryId, VarCondition.conditionName(n)) ?: return@mapNotNull null
-            val v = c.values.singleOrNull() ?: return@mapNotNull null
-            n to VarCondition(v.op, v.number, v.percentile, c.condition.level)
+            val spec = ConditionMapper.toSpec(c)
+            val v = spec.valueRules.firstOrNull()
+            if (v == null && spec.volume == null) return@mapNotNull null
+            n to VarCondition(v?.op, v?.number, v?.percentile ?: 95, spec.level, v?.text, spec.volume)
         }.toMap()
     }
+
+    /** 변수 통계·미리보기용 최근 문자 (받은 시각, 본문) */
+    suspend fun samples(templateId: Long, limit: Int = 1500): List<Pair<Long, String>> =
+        messageDao.latestForTemplate(templateId, limit).map { it.receivedAt to it.body }
 
     /** 패턴을 바꿨을 때의 변수 추천 */
     fun suggestVars(pattern: String, example: String, categoryName: String?): List<VarDef> =
@@ -194,17 +215,11 @@ class TaggingService @Inject constructor(
             for ((name, vc) in req.varConditions) {
                 val cname = VarCondition.conditionName(name)
                 val existing = db.conditionDao().findNamed(categoryId, cname)
-                if (vc.op == null) {
+                if (!vc.active) {
                     existing?.let { db.conditionDao().delete(it.condition.id) }
                     continue
                 }
-                monitor.save(
-                    ConditionSpec(
-                        id = existing?.condition?.id ?: 0, name = cname, tier = Tier.CATEGORY, categoryId = categoryId,
-                        useValue = true, valueRules = listOf(ValueRule(name, vc.op, vc.number, null, vc.percentile)),
-                        level = vc.level, enabled = existing?.condition?.enabled ?: true,
-                    ),
-                )
+                monitor.save(vc.spec(name, categoryId, existing?.condition?.id ?: 0, existing?.condition?.enabled ?: true))
             }
         }
 

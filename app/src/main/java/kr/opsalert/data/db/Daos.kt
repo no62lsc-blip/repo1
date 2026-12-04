@@ -469,3 +469,62 @@ interface LevelConfigDao {
 }
 
 fun TagRuleEntity.toRef() = TagRuleRef(tagId, mode, value)
+
+@Dao
+interface BlackoutDao {
+    @Query("SELECT * FROM blackout ORDER BY until IS NULL, createdAt DESC")
+    fun observeAll(): Flow<List<BlackoutEntity>>
+
+    @Query("SELECT * FROM blackout")
+    suspend fun all(): List<BlackoutEntity>
+
+    @Query("SELECT * FROM blackout WHERE id = :id")
+    suspend fun get(id: Long): BlackoutEntity?
+
+    @Insert
+    suspend fun insert(b: BlackoutEntity): Long
+
+    @Update
+    suspend fun update(b: BlackoutEntity)
+
+    @Query("DELETE FROM blackout WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("UPDATE blackout SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    /** 끝난 일회성 일정 정리 */
+    @Query("DELETE FROM blackout WHERE until IS NOT NULL AND until < :before AND startMinute IS NULL")
+    suspend fun pruneExpired(before: Long)
+}
+
+/** 현황판 한 줄 */
+data class DashRow(
+    val receivedAt: Long,
+    val categoryId: Long,
+    val level: Level,
+    val alertState: kr.opsalert.classifier.AlertState,
+)
+
+data class TagCount(val tagId: Long, val kind: kr.opsalert.classifier.TagKind, val name: String, val count: Int)
+
+data class CategoryCount(val categoryId: Long, val count: Int)
+
+@Dao
+interface DashboardDao {
+    @Query("SELECT receivedAt, categoryId, level, alertState FROM message WHERE receivedAt >= :since")
+    fun observeRows(since: Long): Flow<List<DashRow>>
+
+    @Query(
+        """SELECT t.id AS tagId, t.kind AS kind, t.name AS name, COUNT(*) AS count
+           FROM message_tag mt JOIN message m ON m.id = mt.messageId JOIN tag t ON t.id = mt.tagId
+           WHERE m.receivedAt >= :since GROUP BY t.id ORDER BY count DESC LIMIT :limit""",
+    )
+    fun observeTagCounts(since: Long, limit: Int): Flow<List<TagCount>>
+
+    @Query(
+        """SELECT m.categoryId AS categoryId, COUNT(*) AS count FROM message_tag mt JOIN message m ON m.id = mt.messageId
+           WHERE mt.tagId = :tagId AND m.receivedAt >= :since GROUP BY m.categoryId ORDER BY count DESC""",
+    )
+    suspend fun tagByCategory(tagId: Long, since: Long): List<CategoryCount>
+}

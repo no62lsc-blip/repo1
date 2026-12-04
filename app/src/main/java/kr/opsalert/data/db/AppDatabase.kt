@@ -22,13 +22,16 @@ import kr.opsalert.classifier.Level
         ConditionValueEntity::class,
         BaselineEntity::class,
         IncidentEntity::class,
+        BlackoutEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
     autoMigrations = [
         // 2: 태그 테이블 추가 (기존 데이터 유지)
         AutoMigration(from = 1, to = 2),
         // 3: 사용자 지정 조건 (Migrations.MIGRATION_2_3, 수동)
+        // 4: 블랙아웃 일정, 평소값 하한·평균, 대상별 발생량
+        AutoMigration(from = 3, to = 4),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,6 +44,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun conditionDao(): ConditionDao
     abstract fun baselineDao(): BaselineDao
     abstract fun incidentDao(): IncidentDao
+    abstract fun blackoutDao(): BlackoutDao
+    abstract fun dashboardDao(): DashboardDao
 
     companion object {
         const val NAME = "opsalert.db"

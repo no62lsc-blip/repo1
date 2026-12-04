@@ -101,6 +101,8 @@ class TemplateMiner(
                 hit += when {
                     t == Masker.WILDCARD -> 0.0
                     t == m -> 1.0
+                    // 부분 변수(saab<*>LongTran)도 변수 자리: <*> 처럼 일치로 치지 않아 연쇄 병합을 막는다
+                    TokenPattern.isPartial(t) -> 0.0
                     // 숫자만 다른 토큰(호스트명 saab01/saab02)은 같은 자리의 변수로 본다
                     Masker.hasDigit(t) && Masker.shape(t) == Masker.shape(m) -> 1.0
                     else -> 0.0

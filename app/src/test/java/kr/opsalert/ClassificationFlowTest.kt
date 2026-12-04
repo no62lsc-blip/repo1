@@ -115,7 +115,7 @@ class ClassificationFlowTest {
         pipeline.ingest(msg("[W][10:01:00] (col04) 로그컬렉터 프로세스 Down: agent11", 2))
         pipeline.ingest(msg("[W][10:02:00] (col02) 로그컬렉터 프로세스 Down: agent12", 3))
         val t = db.templateDao().allEnabled().single()
-        assertEquals("[W][<TS>] <*> 로그컬렉터 프로세스 Down: <*>", t.pattern)
+        assertEquals("[W][<TS>] (col<*>) 로그컬렉터 프로세스 Down: agent<*>", t.pattern)
         assertEquals(3L, t.hitCount)
     }
 
@@ -144,6 +144,42 @@ class ClassificationFlowTest {
         val stored = db.messageDao().get(high.messageId)!!
         assertEquals("DB2", stored.targetKey)
         assertTrue(stored.decisionNote!!, stored.decisionNote!!.contains("사용률 97 ≥ 95"))
+    }
+
+    @Test
+    fun blackoutMutesAlertsAndEndsOnStop() = runBlocking {
+        val cat = db.categoryDao().insert(CategoryEntity(name = "큐적체", color = 0, defaultLevel = Level.M))
+        db.templateDao().insert(TemplateEntity(sender = sender, pattern = "[W][<TS>] 큐 <*> <NUM> 건", categoryId = cat, firstSeen = 0, lastSeen = 0))
+        val blackouts = kr.opsalert.classify.BlackoutService(db)
+        val id = blackouts.startNow("작업 100분", 100, setOf(cat), muteH = false)
+
+        val muted = pipeline.ingest(msg("[W][10:00:00] 큐 Q1 10 건", 1)) as IngestResult.Stored
+        assertEquals(kr.opsalert.classifier.AlertState.SUPPRESSED, muted.judgement.state)
+        assertTrue(muted.judgement.note, muted.judgement.note.contains("블랙아웃 작업 100분"))
+        // 미분류(H)는 H를 끄지 않는 블랙아웃에 걸리지 않는다
+        val unknown = pipeline.ingest(msg("[W][10:00:01] 처음 보는 문자 입니다", 2)) as IngestResult.Stored
+        assertEquals(kr.opsalert.classifier.AlertState.NOTIFIED, unknown.judgement.state)
+
+        blackouts.stop(blackouts.get(id)!!, now = 0)
+        val after = pipeline.ingest(msg("[W][10:00:02] 큐 Q2 10 건", 3)) as IngestResult.Stored
+        assertEquals(kr.opsalert.classifier.AlertState.NOTIFIED, after.judgement.state)
+    }
+
+    @Test
+    fun partialWildcardTemplateKeepsServerNumberAsTarget() = runBlocking {
+        val cat = db.categoryDao().insert(CategoryEntity(name = "장기수행", color = 0, defaultLevel = Level.L))
+        db.templateDao().insert(
+            TemplateEntity(sender = sender, pattern = "[W][<TS>] saab<*>LongTran : FTE_APP <*> <NUM> 초", categoryId = cat, firstSeen = 0, lastSeen = 0),
+        )
+        val a = pipeline.ingest(msg("[W][08:27:06] saab03LongTran : FTE_APP tem1101b 0.589 초", 1)) as IngestResult.Stored
+        assertEquals(ClassifiedBy.TEMPLATE, a.classification.classifiedBy)
+        val stored = db.messageDao().get(a.messageId)!!
+        assertTrue(stored.targetKey.orEmpty(), stored.targetKey.orEmpty().startsWith("03"))
+        // 다른 접두어는 정확히 맞지 않는다: 유사 일치로 들어와도 다른 대상으로 센다
+        assertTrue(kr.opsalert.classifier.TokenPattern.matches("saab<*>LongTran", "saab07LongTran"))
+        val b = pipeline.ingest(msg("[W][08:27:07] fooo03LongTran : FTE_APP tem1101b 0.5 초", 2)) as IngestResult.Stored
+        val bt = db.messageDao().get(b.messageId)!!.targetKey.orEmpty()
+        assertTrue(bt, bt != stored.targetKey)
     }
 
     @Test

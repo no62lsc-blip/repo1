@@ -240,6 +240,9 @@ data class ConditionEntity(
     val volumeMode: kr.opsalert.classifier.VolumeMode? = null,
     val volumeMinutes: Int = 1,
     val volumeCount: Int = 10,
+    /** 같은 대상끼리만 센다 (v4) */
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val volumePerTarget: Boolean = false,
     val combine: kr.opsalert.classifier.Combine = kr.opsalert.classifier.Combine.OR,
     val level: Level = Level.H,
     val allowH: Boolean = true,
@@ -289,6 +292,30 @@ data class BaselineEntity(
     val computedAt: Long,
     val mode: BaselineMode = BaselineMode.AUTO,
     val manual: Double? = null,
+    // v4: 낮은 쪽 경계와 평균 (급감·평균 대비 조건)
+    val p5: Double? = null,
+    val p10: Double? = null,
+    val mean: Double? = null,
+    val min: Double? = null,
+    val max: Double? = null,
+)
+
+/**
+ * 블랙아웃(알림 끄기) 일정 (v4). 시간 안의 대상 카테고리 문자는 울리지 않고 "억제"로 남는다.
+ * categoryIds = "1,2,3" (비면 모든 카테고리). until 만 있으면 일회성("지금부터 100분").
+ */
+@Entity(tableName = "blackout")
+data class BlackoutEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val days: Int = kr.opsalert.classifier.TimeSpec.ALL_DAYS,
+    val startMinute: Int? = null,
+    val endMinute: Int? = null,
+    val until: Long? = null,
+    val categoryIds: String = "",
+    val muteH: Boolean = false,
+    val enabled: Boolean = true,
+    val createdAt: Long = 0,
 )
 
 /** 묶기 상태: 같은 유형·같은 대상의 진행 중 사건 */

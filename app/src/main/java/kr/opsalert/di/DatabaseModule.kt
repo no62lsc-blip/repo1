@@ -30,4 +30,6 @@ object DatabaseModule {
     @Provides fun conditionDao(db: AppDatabase) = db.conditionDao()
     @Provides fun baselineDao(db: AppDatabase) = db.baselineDao()
     @Provides fun incidentDao(db: AppDatabase) = db.incidentDao()
+    @Provides fun blackoutDao(db: AppDatabase) = db.blackoutDao()
+    @Provides fun dashboardDao(db: AppDatabase) = db.dashboardDao()
 }

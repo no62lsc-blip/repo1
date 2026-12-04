@@ -208,4 +208,77 @@ class MonitorEngineTest {
         assertEquals(2, r.grouped)
         assertEquals(1, r.notifiedByCondition[1L])
     }
+
+    private fun tmsg(id: Long, at: Long, state: String?, target: String = "host1", cat: Long = 5) =
+        MsgFacts(id, at, cat, 10, emptySet(), VarValues(emptyMap(), state?.let { mapOf("상태" to it) } ?: emptyMap(), target), target, "b")
+
+    @Test
+    fun dropLowMeanAndText() {
+        val drop = ConditionSpec(1, "급감", useValue = true, categoryId = 5, valueRules = listOf(ValueRule("큐길이", ValueOp.PREV_DROP, number = 0.5)), level = Level.M)
+        val e = MonitorEngine(listOf(drop), zone)
+        val h = Hist(listOf(msg(1, t0 - 5 * min, q = 1000.0)))
+        assertEquals(Level.M, e.evaluate(msg(2, t0, q = 400.0), Level.L, h).level)
+        assertEquals(Level.L, e.evaluate(msg(2, t0, q = 600.0), Level.L, h).level)
+
+        val stat = BaselineStat.of((1..100).map { it.toDouble() }) // p5 ≈ 5.95, 평균 50.5
+        val stats = mapOf("5|큐길이|DEID2" to stat)
+        val low = MonitorEngine(listOf(ConditionSpec(2, "저하", useValue = true, valueRules = listOf(ValueRule("큐길이", ValueOp.BASELINE_LOW, percentile = 5)))), zone)
+        assertEquals(Level.H, low.evaluate(msg(3, t0, q = 3.0), Level.L, Hist(emptyList(), stats)).level)
+        assertEquals(Level.L, low.evaluate(msg(3, t0, q = 30.0), Level.L, Hist(emptyList(), stats)).level)
+        val mean = MonitorEngine(listOf(ConditionSpec(3, "평균", useValue = true, valueRules = listOf(ValueRule("큐길이", ValueOp.MEAN_RATIO, number = 1.5)))), zone)
+        assertEquals(Level.H, mean.evaluate(msg(3, t0, q = 80.0), Level.L, Hist(emptyList(), stats)).level)
+        assertEquals(Level.L, mean.evaluate(msg(3, t0, q = 70.0), Level.L, Hist(emptyList(), stats)).level)
+
+        val textIn = MonitorEngine(listOf(ConditionSpec(4, "상태", useValue = true, valueRules = listOf(ValueRule("상태", ValueOp.TEXT_IN, text = "DOWN\nSTALE")))), zone)
+        assertEquals(Level.H, textIn.evaluate(tmsg(1, t0, "down"), Level.L, Hist(emptyList())).level)
+        assertEquals(Level.L, textIn.evaluate(tmsg(1, t0, "UP"), Level.L, Hist(emptyList())).level)
+        val notIn = MonitorEngine(listOf(ConditionSpec(5, "새 값", useValue = true, valueRules = listOf(ValueRule("상태", ValueOp.TEXT_NOT_IN, text = "UP")))), zone)
+        assertEquals(Level.H, notIn.evaluate(tmsg(1, t0, "HALF"), Level.L, Hist(emptyList())).level)
+        assertEquals(Level.L, notIn.evaluate(tmsg(1, t0, "UP"), Level.L, Hist(emptyList())).level)
+    }
+
+    @Test
+    fun repeatPerTarget() {
+        val c = ConditionSpec(1, "반복", categoryId = 5, volume = VolumeRule(VolumeMode.COUNT, 10, 3, perTarget = true), level = Level.M)
+        val e = MonitorEngine(listOf(c), zone)
+        val mixed = Hist(listOf(tmsg(1, t0 - min, null, "host1"), tmsg(2, t0 - 2 * min, null, "host2")))
+        assertEquals(Level.L, e.evaluate(tmsg(3, t0, null, "host1"), Level.L, mixed).level)
+        val same = Hist(listOf(tmsg(1, t0 - min, null, "host1"), tmsg(2, t0 - 2 * min, null, "host1")))
+        val r = e.evaluate(tmsg(3, t0, null, "host1"), Level.L, same)
+        assertEquals(Level.M, r.level)
+        // 대상별 반복은 대상마다 따로 묶는다
+        assertEquals("tpl:10|host1", r.incidentKey)
+    }
+
+    @Test
+    fun blackoutMutesCategoriesInWindow() {
+        val night = BlackoutSpec(1, "새벽", TimeSpec(startMinute = 0, endMinute = 6 * 60), categoryIds = setOf(5))
+        val work = BlackoutSpec(2, "작업", TimeSpec(until = t0 + 100 * min), muteH = true)
+        val atNight = LocalDateTime.of(2026, 12, 2, 3, 0).atZone(zone).toInstant().toEpochMilli()
+        val e = MonitorEngine(emptyList(), zone, blackouts = listOf(night))
+        val muted = e.evaluate(msg(1, atNight), Level.M, Hist(emptyList()))
+        assertEquals(Level.L, muted.level)
+        assertTrue(muted.isSuppressed)
+        assertTrue(muted.note(), muted.note().contains("블랙아웃 새벽"))
+        // 다른 카테고리, H, 낮 시간은 그대로
+        assertEquals(Level.M, e.evaluate(msg(1, atNight, cat = 6), Level.M, Hist(emptyList())).level)
+        assertEquals(Level.H, e.evaluate(msg(1, atNight), Level.H, Hist(emptyList())).level)
+        assertEquals(Level.M, e.evaluate(msg(1, t0), Level.M, Hist(emptyList())).level)
+        // 작업: 모든 카테고리 + 미분류(H)까지, 100분 뒤엔 끝
+        val w = MonitorEngine(listOf(MonitorPresets.burst(9)), zone, blackouts = listOf(work))
+        assertEquals(Level.L, w.evaluate(msg(1, t0 + 10 * min, cat = 1), Level.L, Hist(emptyList())).level)
+        assertEquals(Level.H, w.evaluate(msg(1, t0 + 101 * min, cat = 1), Level.L, Hist(emptyList())).level)
+    }
+
+    @Test
+    fun varStats() {
+        val samples = (1..50).map { VarStats.Sample(it * 1000L, if (it % 2 == 0) "a" else "b", it.toDouble(), null) }
+        val s = VarStats.numbers(samples)!!
+        assertEquals(50.0, s.last!!, 0.0)
+        assertEquals(49.0, s.previous!!, 0.0)
+        assertEquals(25.5, s.stat.mean!!, 1e-9)
+        assertEquals(2, s.byTarget.size)
+        val t = VarStats.texts(listOf("UP", "UP", "DOWN").map { VarStats.Sample(0, "x", null, it) })
+        assertEquals(listOf("UP" to 2, "DOWN" to 1), t.counts)
+    }
 }

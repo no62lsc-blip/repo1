@@ -1,5 +1,10 @@
 package kr.opsalert.ui.home
 
+import kr.opsalert.ui.blackout.activeAt
+import kr.opsalert.ui.blackout.isOneShot
+import kr.opsalert.ui.blackout.remainText
+import kotlinx.coroutines.launch
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -59,7 +64,12 @@ class HomeViewModel @Inject constructor(
     messages: MessageRepository,
     settings: SettingsRepository,
     templateDao: TemplateDao,
+    blackoutDao: kr.opsalert.data.db.BlackoutDao,
+    private val blackoutService: kr.opsalert.classify.BlackoutService,
 ) : ViewModel() {
+    val blackouts = blackoutDao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    fun stopBlackout(b: kr.opsalert.data.db.BlackoutEntity) = viewModelScope.launch { blackoutService.stop(b) }
+
     private val startOfToday = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
@@ -79,10 +89,19 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenUnclassified: () -> Unit,
+    onOpenBlackout: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val blackouts by viewModel.blackouts.collectAsStateWithLifecycle()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            now = System.currentTimeMillis()
+        }
+    }
     var missing by remember { mutableStateOf(Permissions.missing(context)) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         missing = Permissions.missing(context)
@@ -113,6 +132,23 @@ fun HomeScreen(
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
                     }) { Text("앱 설정 열기") }
+                }
+            }
+        }
+        // 블랙아웃이 켜져 있으면 맨 위에 알린다 (알림이 안 울리는 이유)
+        blackouts.filter { it.activeAt(now) }.forEach { b ->
+            Card(Modifier.fillMaxWidth(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("블랙아웃 중: ${b.name}", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            (if (b.isOneShot()) remainText(b.until!!, now) else kr.opsalert.classifier.TimeSpec(b.days, b.startMinute, b.endMinute).describe()) +
+                                if (b.muteH) " · H 포함 끔" else " · H는 울림",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    androidx.compose.material3.TextButton(onClick = onOpenBlackout) { Text("보기") }
+                    if (b.isOneShot()) androidx.compose.material3.TextButton(onClick = { viewModel.stopBlackout(b) }) { Text("끝내기") }
                 }
             }
         }

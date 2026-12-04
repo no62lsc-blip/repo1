@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kr.opsalert.classifier.AlertState
 import kr.opsalert.classifier.BaselineStat
+import kr.opsalert.classifier.BlackoutSpec
 import kr.opsalert.classifier.ClassifiedBy
 import kr.opsalert.classifier.CondKind
 import kr.opsalert.classifier.ConditionSpec
@@ -23,6 +24,7 @@ import kr.opsalert.classifier.VolumeRule
 import kr.opsalert.data.db.AppDatabase
 import kr.opsalert.data.db.BaselineEntity
 import kr.opsalert.data.db.BaselineMode
+import kr.opsalert.data.db.BlackoutEntity
 import kr.opsalert.data.db.CategoryEntity
 import kr.opsalert.data.db.ConditionEntity
 import kr.opsalert.data.db.ConditionValueEntity
@@ -48,7 +50,7 @@ object ConditionMapper {
             useValue = e.useValue,
             valueRules = c.values.sortedBy { it.position }.map { ValueRule(it.varName, it.op, it.number, it.text, it.percentile) },
             valueMatch = e.valueMatch,
-            volume = e.volumeMode?.let { VolumeRule(it, e.volumeMinutes, e.volumeCount) },
+            volume = e.volumeMode?.let { VolumeRule(it, e.volumeMinutes, e.volumeCount, e.volumePerTarget) },
             combine = e.combine,
             level = e.level,
             allowH = e.allowH,
@@ -73,6 +75,7 @@ object ConditionMapper {
         volumeMode = s.volume?.mode,
         volumeMinutes = s.volume?.minutes ?: 1,
         volumeCount = s.volume?.count ?: 10,
+        volumePerTarget = s.volume?.perTarget ?: false,
         combine = s.combine,
         level = s.level,
         allowH = s.allowH,
@@ -86,6 +89,10 @@ object ConditionMapper {
     }
 
     fun parseIds(s: String): Set<Long> = s.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+
+    fun toSpec(b: BlackoutEntity) = BlackoutSpec(
+        b.id, b.name, TimeSpec(b.days, b.startMinute, b.endMinute, b.until), parseIds(b.categoryIds), b.muteH, b.enabled,
+    )
 }
 
 /** 판정 결과 (문자에 저장하는 것) */
@@ -110,6 +117,11 @@ class MonitorService @Inject constructor(
 
     suspend fun specs(): List<ConditionSpec> = db.conditionDao().all().map { ConditionMapper.toSpec(it) }
 
+    suspend fun blackouts(): List<BlackoutSpec> = db.blackoutDao().all().map { ConditionMapper.toSpec(it) }
+
+    suspend fun engine(conditions: List<ConditionSpec>? = null) =
+        MonitorEngine(conditions ?: specs(), blackouts = blackouts())
+
     suspend fun grouper(): Grouper {
         val g = settings.monitorSettings()
         return Grouper(g.groupWindowMin * MonitorEngine.MINUTE, g.remindMin * MonitorEngine.MINUTE)
@@ -131,7 +143,7 @@ class MonitorService @Inject constructor(
         live: Boolean,
     ): Judgement = mutex.withLock {
         val m = db.messageDao().get(messageId) ?: return@withLock Judgement(baseLevel, baseBy, AlertState.NONE, "", null)
-        val engine = MonitorEngine(specs())
+        val engine = engine()
         val tags = db.tagDao().tagsForMessage(messageId).map { it.id }.toSet()
         val facts = MsgFacts(
             m.id, m.receivedAt, m.categoryId, m.templateId, tags,
@@ -174,7 +186,7 @@ class MonitorService @Inject constructor(
         val facts = loadFacts(since)
         if (facts.isEmpty()) return Preview(0, 0.0, 0.0, days)
         val baselines = baselineMap()
-        val engine = MonitorEngine(listOf(spec.copy(enabled = true)))
+        val engine = engine(listOf(spec.copy(enabled = true)))
         val r = Simulator(engine, grouper()) { c, n, k -> baselines["$c|$n|$k"] }.run(facts) { Level.L }
         val span = ((now - facts.first().at) / 86_400_000.0).coerceIn(1.0, days.toDouble())
         val fired = r.firedByCondition[spec.id] ?: 0
@@ -227,6 +239,7 @@ fun MessageFactsRow.toFacts(tags: Set<Long>) = MsgFacts(
 fun BaselineEntity.toStat() = BaselineStat(
     count, p50, p90, p95, p99,
     manual = if (mode == BaselineMode.MANUAL) manual else null,
+    p5 = p5, p10 = p10, mean = mean, min = min, max = max,
 )
 
 fun IncidentEntity.toState() = IncidentState(key, firstAt, lastAt, lastNotifiedAt, level, notifiedValue, count)
@@ -255,10 +268,14 @@ class BaselineService @Inject constructor(
             val old = existing[k]
             if (old != null && old.mode != BaselineMode.AUTO) return@mapNotNull null
             val s = BaselineStat.of(values)
-            BaselineEntity(k.first, k.second, k.third, s.count, s.p50, s.p90, s.p95, s.p99, now)
+            BaselineEntity(
+                k.first, k.second, k.third, s.count, s.p50, s.p90, s.p95, s.p99, now,
+                p5 = s.p5, p10 = s.p10, mean = s.mean, min = s.min, max = s.max,
+            )
         }
         out.chunked(200).forEach { db.baselineDao().upsert(it) }
         db.incidentDao().prune(now - 2 * 86_400_000L)
+        db.blackoutDao().pruneExpired(now - 86_400_000L)
         return out.size
     }
 
@@ -285,4 +302,26 @@ fun ConditionSpec.summary(categoryName: (Long) -> String?, tagName: (Long) -> St
     }
     val action = if (kind == CondKind.ALERT) "→ $level" else "→ 억제" + (if (allowH) " (H 제외)" else "") + (if (suppressVolume) " (발생량 포함)" else "")
     return "$scope · ${time.describe()} · ${describeTrigger()} $action"
+}
+
+/** 블랙아웃(알림 끄기) 일정 */
+@Singleton
+class BlackoutService @Inject constructor(private val db: AppDatabase) {
+    val observeAll get() = db.blackoutDao().observeAll()
+
+    suspend fun save(b: BlackoutEntity): Long =
+        if (b.id == 0L) db.blackoutDao().insert(b.copy(createdAt = System.currentTimeMillis())) else b.id.also { db.blackoutDao().update(b) }
+
+    /** "지금부터 N분": 일회성 일정 */
+    suspend fun startNow(name: String, minutes: Int, categoryIds: Set<Long>, muteH: Boolean, now: Long = System.currentTimeMillis()): Long =
+        save(BlackoutEntity(name = name, until = now + minutes * 60_000L, categoryIds = categoryIds.joinToString(","), muteH = muteH))
+
+    /** 일회성은 지금 끝내고, 반복 일정은 끈다 */
+    suspend fun stop(b: BlackoutEntity, now: Long = System.currentTimeMillis()) {
+        if (b.startMinute == null && b.until != null) db.blackoutDao().update(b.copy(until = now)) else db.blackoutDao().setEnabled(b.id, false)
+    }
+
+    suspend fun setEnabled(id: Long, enabled: Boolean) = db.blackoutDao().setEnabled(id, enabled)
+    suspend fun delete(id: Long) = db.blackoutDao().delete(id)
+    suspend fun get(id: Long) = db.blackoutDao().get(id)
 }

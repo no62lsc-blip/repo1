@@ -8,6 +8,8 @@ data class TemplateRef(
 ) {
     val tokens: List<String> = Masker.tokens(pattern)
     val literalCount: Int = tokens.count { it != Masker.WILDCARD }
+    /** 같은 고정 토큰 수면 부분 변수가 적은(더 구체적인) 쪽 */
+    val partialCount: Int = tokens.count { TokenPattern.isPartial(it) }
 }
 
 enum class MatchKind { EXACT, SIMILAR, NONE }
@@ -53,7 +55,7 @@ class TemplateMatcher(
         // 정확 일치가 여럿이면 가장 구체적인 것(고정 토큰이 많은 것)
         candidates
             .filter { exact(it.tokens, tokens) }
-            .maxWithOrNull(compareBy<TemplateRef> { it.literalCount }.thenBy { -it.id })
+            .maxWithOrNull(compareBy<TemplateRef> { it.literalCount }.thenBy { -it.partialCount }.thenBy { -it.id })
             ?.let { return MatchResult(MatchKind.EXACT, it, 1.0, tokens) }
 
         var best: TemplateRef? = null
@@ -78,8 +80,7 @@ class TemplateMatcher(
         fun exact(template: List<String>, tokens: List<String>): Boolean {
             if (template.size != tokens.size) return false
             for (i in template.indices) {
-                val t = template[i]
-                if (t != Masker.WILDCARD && t != tokens[i]) return false
+                if (!TokenPattern.matches(template[i], tokens[i])) return false
             }
             return true
         }
@@ -98,7 +99,7 @@ class TemplateMatcher(
                 literal++
                 val m = tokens[i]
                 hit += when {
-                    t == m -> 1.0
+                    TokenPattern.matches(t, m) -> 1.0
                     Masker.hasDigit(t) && Masker.shape(t) == Masker.shape(m) -> 0.5
                     else -> 0.0
                 }
@@ -106,8 +107,11 @@ class TemplateMatcher(
             return if (literal == 0) 0.0 else hit / literal
         }
 
-        /** 다른 자리를 <*>로 바꾼다 */
+        /** 다른 자리를 <*>로 바꾼다. 단어 앞뒤가 같으면 바뀌는 조각만 (saab01LongTran/saab02LongTran -> saab<*>LongTran) */
         fun generalize(template: List<String>, tokens: List<String>): List<String> =
-            template.mapIndexed { i, t -> if (t == tokens.getOrNull(i)) t else Masker.WILDCARD }
+            template.mapIndexed { i, t ->
+                val m = tokens.getOrNull(i)
+                if (m == null) Masker.WILDCARD else TokenPattern.generalize(t, m)
+            }
     }
 }

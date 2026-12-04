@@ -19,8 +19,9 @@ class TemplateMinerTest {
 
     @Test
     fun hostNameDifferencesBecomeWildcards() {
-        assertTrue(patterns.toString(), "[W][<TS>] <*> 로그컬렉터 프로세스 Down: <*>" in patterns)
-        assertTrue(patterns.toString(), "[W][<TS>] <*> : BATCH <*> <NUM> 초" in patterns)
+        // 단어 안에서 바뀌는 조각만 변수가 된다
+        assertTrue(patterns.toString(), "[W][<TS>] (collector<*>) 로그컬렉터 프로세스 Down: agent<*>" in patterns)
+        assertTrue(patterns.toString(), "[W][<TS>] app<*>LongTran : BATCH job<*>x <NUM> 초" in patterns)
     }
 
     @Test
@@ -61,7 +62,7 @@ class TemplateMinerTest {
         val tokens = Masker.maskTokens("[W][01:02:03] (collector07) 로그컬렉터 프로세스 Down: agent99")
         val absorbed = TemplateMiner.absorbIntoUnclassified(unclassified, tokens)
         assertNotNull(absorbed)
-        assertEquals("[W][<TS>] <*> 로그컬렉터 프로세스 Down: <*>", absorbed!!.second)
+        assertEquals("[W][<TS>] (collector<*>) 로그컬렉터 프로세스 Down: agent<*>", absorbed!!.second)
 
         val unrelated = Masker.maskTokens("[W][01:02:03] 전혀 다른 문자 입니다 오늘 끝")
         assertNull(TemplateMiner.absorbIntoUnclassified(unclassified, unrelated))

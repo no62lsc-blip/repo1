@@ -98,6 +98,7 @@ data class Draft(
     val volumeMode: VolumeMode = VolumeMode.COUNT,
     val volumeMinutes: String = "1",
     val volumeCount: String = "10",
+    val volumePerTarget: Boolean = false,
     val combine: Combine = Combine.OR,
     val level: Level = Level.H,
     val allowH: Boolean = true,
@@ -125,15 +126,24 @@ data class Draft(
             rules.map { r ->
                 val n = r.number.replace(",", "").trim().toDoubleOrNull()
                 when (r.op) {
-                    ValueOp.GE, ValueOp.LE, ValueOp.PREV_RATIO -> {
+                    ValueOp.GE, ValueOp.LE, ValueOp.PREV_RATIO, ValueOp.PREV_DROP, ValueOp.MEAN_RATIO -> {
                         if (r.varName.isBlank()) return null to "값 조건의 변수 이름을 넣어 주세요."
                         if (n == null) return null to "'${r.varName}' 조건에 숫자를 넣어 주세요."
                     }
-                    ValueOp.BASELINE -> if (r.varName.isBlank()) return null to "값 조건의 변수 이름을 넣어 주세요."
+                    ValueOp.BASELINE, ValueOp.BASELINE_LOW -> if (r.varName.isBlank()) return null to "값 조건의 변수 이름을 넣어 주세요."
+                    ValueOp.TEXT_IN, ValueOp.TEXT_NOT_IN -> {
+                        if (r.varName.isBlank()) return null to "값 조건의 변수 이름을 넣어 주세요."
+                        if (r.text.isBlank()) return null to "'${r.varName}' 값 목록을 넣어 주세요 (쉼표로 구분)."
+                    }
                     ValueOp.KEYWORD -> if (r.text.isBlank()) return null to "단어를 넣어 주세요."
                     ValueOp.REGEX -> if (runCatching { Regex(r.text) }.isFailure || r.text.isBlank()) return null to "정규식이 올바르지 않습니다."
                 }
-                ValueRule(r.varName.trim(), r.op, n, r.text.takeIf { it.isNotBlank() }, r.percentile)
+                val text = if (r.op == ValueOp.TEXT_IN || r.op == ValueOp.TEXT_NOT_IN) {
+                    r.text.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+                } else {
+                    r.text.takeIf { it.isNotBlank() }
+                }
+                ValueRule(r.varName.trim(), r.op, n, text, r.percentile)
             }.also { if (it.isEmpty()) return null to "값 조건 줄을 추가하거나 값 조건 체크를 꺼 주세요." }
         } else {
             emptyList()
@@ -145,7 +155,7 @@ data class Draft(
             } else {
                 0
             }
-            VolumeRule(volumeMode, m, c)
+            VolumeRule(volumeMode, m, c, volumePerTarget)
         } else {
             null
         }
@@ -188,9 +198,10 @@ data class Draft(
             end = s.time.endMinute?.let { TimeSpec.hm(it) }.orEmpty(),
             until = s.time.until?.let { formatUntil(it) }.orEmpty(),
             useValue = s.useValue, valueMatch = s.valueMatch,
-            rules = s.valueRules.map { RuleDraft(it.varName, it.op, it.number?.let { n -> kr.opsalert.classifier.VarValues.fmt(n) }.orEmpty(), it.text.orEmpty(), it.percentile) },
+            rules = s.valueRules.map { RuleDraft(it.varName, it.op, it.number?.let { n -> kr.opsalert.classifier.VarValues.fmt(n) }.orEmpty(), it.text.orEmpty().replace("\n", ", "), it.percentile) },
             useVolume = s.volume != null, volumeMode = s.volume?.mode ?: VolumeMode.COUNT,
             volumeMinutes = (s.volume?.minutes ?: 1).toString(), volumeCount = (s.volume?.count ?: 10).toString(),
+            volumePerTarget = s.volume?.perTarget ?: false,
             combine = s.combine, level = s.level, allowH = s.allowH, suppressVolume = s.suppressVolume, enabled = s.enabled,
         )
     }
@@ -313,14 +324,16 @@ fun ConditionEditScreen(onDone: () -> Unit, viewModel: ConditionEditViewModel = 
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Segmented(CondKind.entries, d.kind, { it.label }) { k ->
-                edit { it.copy(kind = k, tier = if (k == CondKind.SUPPRESS && it.tier == Tier.ALL) Tier.USER_TAG else it.tier) }
+                edit { it.copy(kind = k, tier = if (k == CondKind.SUPPRESS && it.tier == Tier.ALL) Tier.CATEGORY else it.tier) }
             }
             Text("켜짐", style = MaterialTheme.typography.labelLarge)
             Switch(checked = d.enabled, onCheckedChange = { v -> edit { it.copy(enabled = v) } })
         }
 
         Section("범위")
-        val tiers = if (d.kind == CondKind.SUPPRESS) listOf(Tier.USER_TAG, Tier.CATEGORY) else Tier.entries
+        // 사용자 태그는 이름표로만 쓴다. 예전에 만든 ② 조건을 고칠 때만 보인다 (시간대별 끄기는 블랙아웃 일정으로)
+        val base = if (d.kind == CondKind.SUPPRESS) listOf(Tier.USER_TAG, Tier.CATEGORY) else Tier.entries
+        val tiers = base.filter { it != Tier.USER_TAG || d.tier == Tier.USER_TAG }
         Segmented(tiers, d.tier, { it.label }) { t -> edit { it.copy(tier = t) } }
         when (d.tier) {
             Tier.ALL -> Hint("모든 문자를 함께 셉니다. 대량 발생 감시에 씁니다. 억제되지 않습니다.")
@@ -414,7 +427,11 @@ fun ConditionEditScreen(onDone: () -> Unit, viewModel: ConditionEditViewModel = 
                     Text("이상 계속 (10분 넘게 끊기면 다시 셈)")
                 }
             }
-            Hint("이 범위에 들어오는 문자 수를 셉니다 (단계마다 따로).")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = d.volumePerTarget, onCheckedChange = { v -> edit { it.copy(volumePerTarget = v) } })
+                Text("같은 대상끼리만 셈 (같은 서버에서 반복)")
+            }
+            Hint(if (d.volumePerTarget) "대상 구분 값(서버·객체)이 같은 문자만 셉니다. 대상마다 따로 알립니다." else "이 범위에 들어오는 문자 수를 셉니다 (단계마다 따로).")
         }
         if (d.useValue && d.useVolume) {
             Segmented(Combine.entries, d.combine, { if (it == Combine.OR) "① 또는 ②" else "①과 ② 모두" }) { c -> edit { it.copy(combine = c) } }
@@ -494,6 +511,23 @@ private fun RuleEditor(r: RuleDraft, names: List<String>, onChange: (RuleDraft) 
                     NumberField(r.number, "학습 중엔 이 값 이상 (선택)", wide = true) { onChange(r.copy(number = it)) }
                     Hint("평소값은 대상마다 지난 기간 값의 백분위입니다. 20건이 쌓이기 전(학습 중)에는 고정값을 쓰고, 없으면 판정하지 않습니다.")
                 }
+                ValueOp.PREV_DROP -> {
+                    NumberField(r.number, "배 이하 (0.5 = 절반)", wide = true) { onChange(r.copy(number = it)) }
+                    Hint("같은 대상의 15분 안 직전 값보다 이만큼 떨어지면.")
+                }
+                ValueOp.MEAN_RATIO -> NumberField(r.number, "배 이상 (평균 대비)", wide = true) { onChange(r.copy(number = it)) }
+                ValueOp.BASELINE_LOW -> {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(5, 10).forEach { p ->
+                            FilterChip(selected = r.percentile == p, onClick = { onChange(r.copy(percentile = p)) }, label = { Text("p$p 미만") })
+                        }
+                    }
+                    NumberField(r.number, "학습 중엔 이 값 이하 (선택)", wide = true) { onChange(r.copy(number = it)) }
+                }
+                ValueOp.TEXT_IN, ValueOp.TEXT_NOT_IN -> OutlinedTextField(
+                    r.text, { onChange(r.copy(text = it)) }, Modifier.fillMaxWidth(),
+                    label = { Text(if (r.op == ValueOp.TEXT_IN) "이 값이면 (쉼표로 구분: DOWN, STALE)" else "정상 값 (이 값들 말고는 알림)") },
+                )
                 ValueOp.KEYWORD, ValueOp.REGEX -> Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         r.text, { onChange(r.copy(text = it)) }, Modifier.weight(1f), singleLine = true,
@@ -513,6 +547,11 @@ private fun opLabel(op: ValueOp) = when (op) {
     ValueOp.BASELINE -> "평소 대비"
     ValueOp.KEYWORD -> "단어"
     ValueOp.REGEX -> "정규식"
+    ValueOp.PREV_DROP -> "직전 대비 급감"
+    ValueOp.BASELINE_LOW -> "평소보다 낮음"
+    ValueOp.MEAN_RATIO -> "평균 대비 N배"
+    ValueOp.TEXT_IN -> "글자값 일치"
+    ValueOp.TEXT_NOT_IN -> "글자값 목록 외"
 }
 
 @Composable
